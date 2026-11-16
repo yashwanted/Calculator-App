@@ -39,7 +39,7 @@ Your history and settings from 1.0 carry over.
 
 ## Download
 
-Download **Calculator.dmg** from the Assets list below (about 17 MB).
+Download **Calculator.dmg** from the Assets list below (about 18 MB).
 
 **Requires:** a Mac with Apple Silicon (M1 or later) and macOS 26 or newer. It
 won't run on Intel Macs.

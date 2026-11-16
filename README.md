@@ -51,7 +51,7 @@ Arithmetic uses exact decimals, so `0.1 + 0.2` is `0.3` and `sin(30°)` is exact
 ## Download
 
 **[Download Calculator for Mac](https://github.com/yashwanted/Calculator-App/releases/latest/download/Calculator.dmg)**
-(about 17 MB)
+(about 18 MB)
 
 Requires a Mac with Apple Silicon (M1 or later) and macOS 26 or newer. It won't
 run on Intel Macs.
@@ -105,8 +105,8 @@ To build a double-clickable `Calculator.app` and a `Calculator.dmg` to share:
 
 This sets up what it needs, draws the icon, builds with PyInstaller, signs the
 app ad-hoc, runs a self-test inside the finished app, and creates the disk image.
-The results are `dist/Calculator.app`, about 62 MB, and `dist/Calculator.dmg`,
-about 17 MB. The app only runs on Macs with the same processor type as the one
+The results are `dist/Calculator.app`, about 63 MB, and `dist/Calculator.dmg`,
+about 18 MB. The app only runs on Macs with the same processor type as the one
 that built it, and the macOS version it needs depends on the Python used to build
 it. With Homebrew's Python that's macOS 26, set by `LSMinimumSystemVersion` in
 `Calculator.spec`.

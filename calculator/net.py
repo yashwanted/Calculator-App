@@ -8,13 +8,12 @@ the user, are HTTPS only, and time out quickly.
 from __future__ import annotations
 
 import json
-import ssl
 from decimal import Decimal
-from http.client import HTTPException
-from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 from . import __version__
+
+# ``ssl`` and ``urllib`` are imported where they are used, not here: they take
+# a noticeable part of start-up, and most launches never make a request.
 
 TIMEOUT_SECONDS = 8
 MAX_BYTES = 1_000_000  # Far more than either document needs.
@@ -29,13 +28,22 @@ class CertificateError(NetworkError):
     """The server's certificate couldn't be verified."""
 
 
-def ssl_context() -> ssl.SSLContext:
+def urlopen(request, timeout, context):
+    """Open a request. A function of this module so tests can replace it."""
+    from urllib.request import urlopen as open_url
+
+    return open_url(request, timeout=timeout, context=context)
+
+
+def ssl_context():
     """A verifying context using the bundled root certificates.
 
     Python's default looks for certificates where Homebrew keeps them, which
     exists on the Mac that built the app but not on others. ``certifi`` is the
     same list, shipped inside the app.
     """
+    import ssl
+
     try:
         import certifi
     except ImportError:
@@ -52,6 +60,11 @@ def fetch_json(url: str, timeout: float = TIMEOUT_SECONDS) -> object:
     """
     if not url.startswith("https://"):
         raise NetworkError("Only HTTPS is allowed")
+    import ssl
+    from http.client import HTTPException
+    from urllib.error import URLError
+    from urllib.request import Request
+
     request = Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
     )

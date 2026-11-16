@@ -20,6 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QElapsedTimer,
     QEvent,
+    QObject,
     QSettings,
     Qt,
     qInstallMessageHandler,
@@ -59,6 +60,29 @@ def _type(app, window: MainWindow, text: str) -> None:
             QEvent.Type.KeyPress, _KEYS[char], Qt.KeyboardModifier.NoModifier, char
         )
         app.sendEvent(window, event)
+
+
+class _IgnoreRealInput(QObject):
+    """Drops keyboard and mouse events that come from the user.
+
+    The test drives the window with events it sends itself. Anything typed or
+    clicked for real while a build runs must not reach it: a stray E would put
+    the constant e on the display and fail a perfectly good build.
+    """
+
+    _INPUT = (
+        QEvent.Type.KeyPress,
+        QEvent.Type.KeyRelease,
+        QEvent.Type.ShortcutOverride,
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.MouseButtonRelease,
+        QEvent.Type.MouseButtonDblClick,
+        QEvent.Type.Wheel,
+    )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # "Spontaneous" events are the ones that came from the window system.
+        return event.type() in self._INPUT and event.spontaneous()
 
 
 def _show_quietly(window: MainWindow) -> None:
@@ -188,6 +212,8 @@ def run_self_test(output_path: str) -> int:
     try:
         qInstallMessageHandler(lambda _type, _context, text: qt_messages.append(text))
         app = create_application(["Calculator"])
+        input_filter = _IgnoreRealInput(app)
+        app.installEventFilter(input_filter)
         report["platform"] = app.platformName()
         report["settings_file"] = QSettings().fileName()
         report["history_file"] = str(default_history_path())
