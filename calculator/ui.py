@@ -11,7 +11,17 @@ import logging
 import sys
 from typing import Optional
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QByteArray,
+    QEasingCurve,
+    QEvent,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+)
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
@@ -36,11 +46,24 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .engine import INVALID_INPUT_MESSAGE, TOO_LONG_MESSAGE, Calculator
+from .engine import (
+    DEGREES,
+    INVALID_INPUT_MESSAGE,
+    RADIANS,
+    TOO_LONG_MESSAGE,
+    Calculator,
+)
 from .history import HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
-from .keys import BUTTON_ROWS, KEYBOARD_SHORTCUTS, SPOKEN_NAMES, engine_key_for_event
+from .keys import (
+    BUTTON_ROWS,
+    KEYBOARD_SHORTCUTS,
+    SCIENTIFIC_ROWS,
+    SPOKEN_NAMES,
+    ScientificKey,
+    engine_key_for_event,
+)
 from .theme import (
     DARK_THEME,
     LIGHT_THEME,
@@ -53,7 +76,7 @@ from .theme import (
     high_contrast,
     ui_font,
 )
-from .widgets import CalcButton, FitLabel, IconButton
+from .widgets import CalcButton, FitLabel, IconButton, SegmentedControl, reduced_motion
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +84,21 @@ DEFAULT_WINDOW_SIZE = QSize(380, 640)
 TRANSIENT_MESSAGE_MS = 1400
 VALUE_TEXT_PIXELS = 76
 ERROR_TEXT_PIXELS = 32  # Errors should be readable, not shouted.
+
+# The keypads the window can show, in the order of the mode switch.
+VIEW_STANDARD, VIEW_SCIENTIFIC = "standard", "scientific"
+VIEW_MODES = (VIEW_STANDARD, VIEW_SCIENTIFIC)
+VIEW_LABELS = {VIEW_STANDARD: "Standard", VIEW_SCIENTIFIC: "Scientific"}
+# Height of the scientific rows before the window has been laid out.
+DEFAULT_SCIENTIFIC_HEIGHT = 116
+MODE_ANIMATION_MS = 180
+ROWS_GAP = 8  # The spacing between the scientific rows and the keypad.
+# Shares of spare height. The keypad's six rows are 3 + 5 × 5 = 28 shares (in
+# quarters, to keep these whole numbers), the two scientific rows 8, and the
+# display takes a quarter as much as the keypad.
+KEYPAD_SHARES = 28 * 4
+SCIENTIFIC_SHARES = 8 * 4
+DISPLAY_STRETCH = 28
 
 PROJECT_URL = "https://github.com/yashwanted/Calculator-App"
 LATEST_RELEASE_URL = f"{PROJECT_URL}/releases/latest"
@@ -85,6 +123,12 @@ class MainWindow(QMainWindow):
         self.theme = DARK_THEME
         self.buttons: dict[str, CalcButton] = {}
         self._applying_mode = False
+        self._view_mode = VIEW_STANDARD
+        self._second = False  # Whether the scientific keys show their 2nd functions.
+        self._scientific_keys: list[tuple[CalcButton, ScientificKey]] = []
+        self._mode_animation: Optional[QVariantAnimation] = None
+        self._rows_height = 0  # Height of the scientific rows, set on switching.
+        self._rows_offset = 0  # How much taller the window currently is for them.
 
         # Short-lived messages shown in place of the normal display text.
         self._value_message: Optional[str] = None
@@ -110,6 +154,14 @@ class MainWindow(QMainWindow):
             self.settings.value("historyOpen", False, type=bool)
         )
         self._sync_history_controls()
+        angle = str(self.settings.value("angleMode", DEGREES))
+        self.engine.angle_mode = angle if angle in (DEGREES, RADIANS) else DEGREES
+        view = str(self.settings.value("viewMode", VIEW_STANDARD))
+        self._view_mode = view if view in VIEW_MODES else VIEW_STANDARD
+        self.scientific_panel.setVisible(self._view_mode == VIEW_SCIENTIFIC)
+        self._share_height_with_rows(self._view_mode == VIEW_SCIENTIFIC)
+        self._sync_view_controls()
+        self._sync_scientific_keys()
         self._restore_geometry()
         self._refresh()
 
@@ -139,9 +191,17 @@ class MainWindow(QMainWindow):
         self.value_label.setMinimumHeight(56)
         pane.addSpacing(2)
         pane.addWidget(self.expression_label)
-        pane.addWidget(self.value_label, 2)
+        pane.addWidget(self.value_label, DISPLAY_STRETCH)
         pane.addSpacing(8)
-        pane.addLayout(self._build_keypad(), 8)
+        # The scientific rows sit above the keypad, sharing its column widths.
+        keys = QVBoxLayout()
+        keys.setSpacing(ROWS_GAP)
+        self.scientific_panel = self._build_scientific_panel()
+        self._keypad = self._build_keypad()
+        keys.addWidget(self.scientific_panel, SCIENTIFIC_SHARES)
+        keys.addLayout(self._keypad, KEYPAD_SHARES)
+        pane.addLayout(keys, KEYPAD_SHARES)
+        self._pane, self._keys = pane, keys
         root.addLayout(pane, 1)
 
         self.history_panel = HistoryPanel(self._load_history_entry, self._clear_history)
@@ -174,8 +234,45 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.theme_button)
         toolbar.addWidget(self.memory_indicator)
         toolbar.addStretch(1)
+        self.mode_switch = SegmentedControl(
+            [VIEW_LABELS[mode] for mode in VIEW_MODES], "Mode"
+        )
+        self.mode_switch.changed.connect(
+            lambda index: self.set_view_mode(VIEW_MODES[index])
+        )
+        toolbar.addWidget(self.mode_switch)
+        toolbar.addStretch(1)
+        # Balances the two controls on the left, so the switch sits centred.
+        toolbar.addSpacing(24 + toolbar.spacing())
         toolbar.addWidget(self.history_button)
         return toolbar
+
+    def _build_scientific_panel(self) -> QWidget:
+        panel = QWidget()
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(8)
+        for row, keys in enumerate(SCIENTIFIC_ROWS):
+            grid.setRowStretch(row, 1)
+            for column, spec in enumerate(keys):
+                button = CalcButton(spec.label, "scientific", spec.tooltip)
+                if spec.key == "second":
+                    button.clicked.connect(lambda: self.set_second(not self._second))
+                elif spec.key == "angle":
+                    button.clicked.connect(self.toggle_angle_mode)
+                else:
+                    button.clicked.connect(
+                        lambda _=False, s=spec: self.press(
+                            s.second_key if self._second else s.key
+                        )
+                    )
+                    self.buttons[spec.second_key] = button
+                self.buttons[spec.key] = button
+                self._scientific_keys.append((button, spec))
+                grid.addWidget(button, row, column)
+        for column in range(5):
+            grid.setColumnStretch(column, 1)
+        return panel
 
     def _build_keypad(self) -> QGridLayout:
         grid = QGridLayout()
@@ -221,6 +318,19 @@ class MainWindow(QMainWindow):
         self.history_action.setShortcut(QKeySequence("Ctrl+Y"))
         self.history_action.triggered.connect(self._set_history_open)
         view.addAction(self.history_action)
+
+        view.addSeparator()
+        mode_group = QActionGroup(self)
+        self.view_actions: dict[str, QAction] = {}
+        for number, mode in enumerate(VIEW_MODES, start=1):
+            action = QAction(VIEW_LABELS[mode], self)
+            action.setCheckable(True)
+            action.setShortcut(QKeySequence(f"Ctrl+{number}"))
+            action.triggered.connect(lambda _=False, m=mode: self.set_view_mode(m))
+            mode_group.addAction(action)
+            view.addAction(action)
+            self.view_actions[mode] = action
+        view.addSeparator()
 
         appearance = view.addMenu("Appearance")
         group = QActionGroup(self)
@@ -297,9 +407,147 @@ class MainWindow(QMainWindow):
         restored = isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)
         if not restored:
             width = DEFAULT_WINDOW_SIZE.width()
+            height = DEFAULT_WINDOW_SIZE.height()
             if self.history_panel.isVisibleTo(self):
                 width += HISTORY_PANEL_WIDTH
-            self.resize(width, DEFAULT_WINDOW_SIZE.height())
+            if self._view_mode == VIEW_SCIENTIFIC:
+                height += DEFAULT_SCIENTIFIC_HEIGHT
+            self.resize(width, height)
+
+    # --- Modes --------------------------------------------------------------
+
+    def set_view_mode(self, mode: str, animate: bool = True) -> None:
+        """Switch keypads, growing or shrinking the window to fit the rows."""
+        if mode not in VIEW_MODES:
+            return
+        if mode == self._view_mode:
+            self._sync_view_controls()
+            return
+        self._view_mode = mode
+        self.settings.setValue("viewMode", mode)
+        self._sync_view_controls()
+        self._show_scientific_rows(mode == VIEW_SCIENTIFIC, animate)
+
+    def _show_scientific_rows(self, show: bool, animate: bool) -> None:
+        """Show or hide the rows, changing the window height by their height.
+
+        The rows and the window are sized together at every step, so the keypad
+        below keeps its size throughout.
+        """
+        panel = self.scientific_panel
+        interrupted = self._mode_animation is not None
+        if interrupted:
+            self._mode_animation.stop()
+            self._mode_animation = None
+        elif show == panel.isVisible():
+            return
+        elif panel.isVisible():
+            # Leaving: the rows are whatever height the layout gave them.
+            self._rows_height = panel.height()
+            self._rows_offset = self._rows_height + ROWS_GAP
+        else:
+            # Entering: the rows get 8 of the keypad's 28 shares of height.
+            keypad_height = self._keypad.geometry().height()
+            self._rows_height = (
+                round(keypad_height * SCIENTIFIC_SHARES / KEYPAD_SHARES)
+                if keypad_height > 0
+                else DEFAULT_SCIENTIFIC_HEIGHT
+            )
+            self._rows_offset = 0
+        if not interrupted and self.value_label.height() > 0:
+            # Held still until the switch is over, so that all the change in
+            # height goes to the rows and none is taken from the keypad.
+            self.value_label.setFixedHeight(self.value_label.height())
+
+        can_resize = not (self.isMaximized() or self.isFullScreen())
+        start = self._rows_offset
+        target = self._rows_height + ROWS_GAP if show else 0
+        base_height = self.height() - start  # The window without the rows.
+
+        def place(offset: int) -> None:
+            self._rows_offset = offset
+            panel.setFixedHeight(max(0, offset - ROWS_GAP))
+            if can_resize:
+                self.resize(self.width(), base_height + offset)
+
+        def finish() -> None:
+            self._mode_animation = None
+            place(target)
+            if not show:
+                panel.setVisible(False)
+            self._share_height_with_rows(show)
+            self._release_scientific_panel()
+            if can_resize:
+                # Both layouts must recalculate, or the old minimum still holds.
+                self.centralWidget().layout().activate()
+                self.layout().activate()
+                self.resize(self.width(), base_height + target)
+
+        if show and not panel.isVisible():
+            panel.setFixedHeight(0)
+            panel.setVisible(True)
+        if not animate or reduced_motion() or not self.isVisible():
+            finish()
+            return
+        animation = QVariantAnimation(self)
+        animation.setDuration(MODE_ANIMATION_MS)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(float(start))
+        animation.setEndValue(float(target))
+        animation.valueChanged.connect(lambda value: place(round(float(value))))
+        animation.finished.connect(finish)
+        self._mode_animation = animation
+        animation.start()
+
+    def _share_height_with_rows(self, shown: bool) -> None:
+        """Give the keys a larger share of spare height while the rows show,
+        so that the display keeps the same share as in Standard mode."""
+        shares = KEYPAD_SHARES + (SCIENTIFIC_SHARES if shown else 0)
+        self._pane.setStretchFactor(self._keys, shares)
+
+    def _release_scientific_panel(self) -> None:
+        """Let the layout size things again, after a switch held them fixed."""
+        no_maximum = 16777215  # Qt's QWIDGETSIZE_MAX.
+        self.scientific_panel.setMinimumHeight(0)
+        self.scientific_panel.setMaximumHeight(no_maximum)
+        self.value_label.setMinimumHeight(56)
+        self.value_label.setMaximumHeight(no_maximum)
+
+    def _sync_view_controls(self) -> None:
+        self.mode_switch.set_index(VIEW_MODES.index(self._view_mode))
+        self.view_actions[self._view_mode].setChecked(True)
+
+    def set_second(self, on: bool) -> None:
+        """Turn the scientific keys' second functions on or off."""
+        self._second = on
+        self._sync_scientific_keys()
+
+    def toggle_angle_mode(self) -> None:
+        mode = RADIANS if self.engine.angle_mode == DEGREES else DEGREES
+        self.engine.angle_mode = mode
+        self.settings.setValue("angleMode", mode)
+        self._sync_scientific_keys()
+        self.announce("Radians" if mode == RADIANS else "Degrees")
+
+    def _sync_scientific_keys(self) -> None:
+        """Update labels, tooltips and spoken names for 2nd and the angle unit."""
+        radians = self.engine.angle_mode == RADIANS
+        for button, spec in self._scientific_keys:
+            if spec.key == "second":
+                button.set_active(self._second)
+                button.setAccessibleName(
+                    "Second functions, on" if self._second else "Second functions"
+                )
+            elif spec.key == "angle":
+                button.set_label("Rad" if radians else "Deg")
+                unit = "radians" if radians else "degrees"
+                button.setAccessibleName(f"Angle unit, {unit}")
+                button.setToolTip(f"Angles are in {unit}  (D to change)")
+            else:
+                key = spec.second_key if self._second else spec.key
+                button.set_label(spec.second_label if self._second else spec.label)
+                button.setToolTip(spec.second_tooltip if self._second else spec.tooltip)
+                button.setAccessibleName(SPOKEN_NAMES[key])
 
     # --- Key handling -------------------------------------------------------
 
@@ -335,10 +583,15 @@ class MainWindow(QMainWindow):
         key = engine_key_for_event(event)
         if key is not None:
             self.press(key)
-            self.buttons[key].flash()
+            if key in self.buttons:
+                self.buttons[key].flash()
             return
         modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
         if modifiers == Qt.KeyboardModifier.NoModifier:
+            if event.key() == Qt.Key.Key_D:
+                self.toggle_angle_mode()
+                self.buttons["angle"].flash()
+                return
             if event.key() == Qt.Key.Key_H:
                 self._set_history_open(not self.history_panel.isVisible())
                 return
@@ -535,6 +788,7 @@ class MainWindow(QMainWindow):
         )
         for button in self.buttons.values():
             button.apply_theme(theme)
+        self.mode_switch.apply_theme(theme)
         self.theme_button.apply_theme(theme)
         self.history_button.apply_theme(theme)
         self.history_panel.apply_theme(theme)
@@ -552,6 +806,8 @@ class MainWindow(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("historyOpen", self.history_panel.isVisibleTo(self))
         self.settings.setValue("theme", self._theme_mode)
+        self.settings.setValue("viewMode", self._view_mode)
+        self.settings.setValue("angleMode", self.engine.angle_mode)
         self.settings.sync()
 
     def closeEvent(self, event: QEvent) -> None:

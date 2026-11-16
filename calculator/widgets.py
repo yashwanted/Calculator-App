@@ -14,6 +14,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
+    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -25,7 +26,13 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
 )
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QButtonGroup,
+    QHBoxLayout,
+    QSizePolicy,
+    QWidget,
+)
 
 from .theme import (
     DARK_THEME,
@@ -89,9 +96,11 @@ class CalcButton(QAbstractButton):
         self._colors = DARK_THEME.digit
         self._edge = QColor(0, 0, 0, 0)
         self._border = QColor(0, 0, 0, 0)
+        self._active = False
+        self._active_colors = (QColor(DARK_THEME.accent_soft), QColor(DARK_THEME.accent))
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(44, 28 if role == "memory" else 44)
+        self.setMinimumSize(44, 28 if self._is_short else 44)
         self.setAccessibleName(label)
         if tooltip:
             self.setToolTip(tooltip)
@@ -101,11 +110,30 @@ class CalcButton(QAbstractButton):
         self.pressed.connect(lambda: self._press.to(1.0, 70))
         self.released.connect(lambda: self._press.to(0.0, 220))
 
+    @property
+    def _is_short(self) -> bool:
+        """Memory and scientific rows are shorter than the main keypad rows."""
+        return self.role in ("memory", "scientific")
+
     def apply_theme(self, theme: Theme) -> None:
-        self._colors = getattr(theme, self.role)
+        # Scientific keys share the function keys' colours.
+        role = "function" if self.role == "scientific" else self.role
+        self._colors = getattr(theme, role)
         self._edge = QColor(theme.button_edge)
         self._border = QColor(theme.button_border)
+        self._active_colors = (QColor(theme.accent_soft), QColor(theme.accent))
         self.update()
+
+    def set_label(self, label: str) -> None:
+        if label != self.label:
+            self.label = label
+            self.update()
+
+    def set_active(self, active: bool) -> None:
+        """Highlight the button to show a mode is on, such as 2nd."""
+        if active != self._active:
+            self._active = active
+            self.update()
 
     def flash(self) -> None:
         """Show a press, for when the matching keyboard key is used."""
@@ -125,7 +153,7 @@ class CalcButton(QAbstractButton):
         super().leaveEvent(event)
 
     def sizeHint(self) -> QSize:
-        return QSize(68, 40 if self.role == "memory" else 68)
+        return QSize(68, 40 if self._is_short else 68)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -155,6 +183,8 @@ class CalcButton(QAbstractButton):
             QColor(self._colors.pressed),
             self._press.value,
         )
+        if self._active:
+            background = self._active_colors[0]
         if self._border.alpha() and self.role != "memory":
             painter.setPen(QPen(self._border, 1.2))
         else:
@@ -162,7 +192,7 @@ class CalcButton(QAbstractButton):
         painter.setBrush(background)
         painter.drawRoundedRect(rect, radius, radius)
 
-        text_color = QColor(self._colors.text)
+        text_color = QColor(self._active_colors[1] if self._active else self._colors.text)
         if not self.isEnabled():
             text_color.setAlphaF(0.35)
         if self.label == "⌫":
@@ -176,6 +206,8 @@ class CalcButton(QAbstractButton):
         base = min(rect.height(), rect.width())
         if self.role == "memory":
             return ui_font(min(base * 0.42, 14), QFont.Weight.Medium)
+        if self.role == "scientific":
+            return ui_font(min(base * 0.44, 16), QFont.Weight.Medium)
         if self.role == "function":
             return ui_font(min(base * 0.32, 21), QFont.Weight.Medium)
         if self.role == "digit":
@@ -312,6 +344,115 @@ class IconButton(QAbstractButton):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
         painter.drawPath(disc.subtracted(bite))
+
+
+# --- Segmented control --------------------------------------------------------
+
+
+class _Segment(QAbstractButton):
+    """One choice in a ``SegmentedControl``."""
+
+    def __init__(self, label: str):
+        super().__init__()
+        self.label = label
+        self._theme = DARK_THEME
+        self._hover = _Tween(self, self.update)
+        self.setCheckable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAccessibleName(label)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def apply_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self.update()
+
+    def _font(self) -> QFont:
+        weight = QFont.Weight.DemiBold if self.isChecked() else QFont.Weight.Medium
+        return ui_font(12, weight)
+
+    def sizeHint(self) -> QSize:
+        # Measured in the heavier weight, so choosing a segment never resizes it.
+        width = QFontMetricsF(ui_font(12, QFont.Weight.DemiBold)).horizontalAdvance(
+            self.label
+        )
+        return QSize(round(width) + 20, 26)
+
+    def enterEvent(self, event: QEvent) -> None:
+        self._hover.to(1.0, 120)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self._hover.to(0.0, 200)
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.isChecked():
+            # Whichever digit-key shade stands out more from the track behind.
+            track = QColor(self._theme.row_hover).lightness()
+            pill = max(
+                (QColor(self._theme.digit.background), QColor(self._theme.digit.pressed)),
+                key=lambda colour: abs(colour.lightness() - track),
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(pill)
+            painter.drawRoundedRect(rect, 7, 7)
+            color = QColor(self._theme.text)
+        else:
+            color = blend(
+                QColor(self._theme.muted), QColor(self._theme.text), self._hover.value
+            )
+        painter.setPen(color)
+        painter.setFont(self._font())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.label)
+
+
+class SegmentedControl(QWidget):
+    """A row of mutually exclusive choices, such as Standard | Scientific."""
+
+    changed = Signal(int)  # Emitted when the user picks a segment.
+
+    def __init__(self, labels: list[str], accessible_name: str):
+        super().__init__()
+        self._theme = DARK_THEME
+        self.setAccessibleName(accessible_name)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(0)
+        self._group = QButtonGroup(self)
+        self.segments: list[_Segment] = []
+        for index, label in enumerate(labels):
+            segment = _Segment(label)
+            self._group.addButton(segment, index)
+            layout.addWidget(segment)
+            self.segments.append(segment)
+        self.segments[0].setChecked(True)
+        self._group.idClicked.connect(self.changed)
+
+    def index(self) -> int:
+        return self._group.checkedId()
+
+    def set_index(self, index: int) -> None:
+        """Select a segment without emitting ``changed``."""
+        self.segments[index].setChecked(True)
+        for segment in self.segments:
+            segment.update()
+
+    def apply_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        for segment in self.segments:
+            segment.apply_theme(theme)
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._theme.row_hover))
+        painter.drawRoundedRect(QRectF(self.rect()), 9, 9)
 
 
 # --- Display ----------------------------------------------------------------

@@ -51,6 +51,16 @@ def _type(app, window: MainWindow, text: str) -> None:
         app.sendEvent(window, event)
 
 
+def _show_quietly(window: MainWindow) -> None:
+    """Show the window without giving it keyboard focus.
+
+    Otherwise keys typed in another app while a build runs could land here:
+    a stray T or H would change the theme or history panel mid-test.
+    """
+    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    window.show()
+
+
 def _check_saved_state(app, folder: Path) -> list[str]:
     """Use the window, close it, and confirm that a new window restores it all."""
     problems: list[str] = []
@@ -58,7 +68,7 @@ def _check_saved_state(app, folder: Path) -> list[str]:
     history_path = folder / "history.json"
 
     window = MainWindow(settings, HistoryStore(history_path))
-    window.show()
+    _show_quietly(window)
     _wait(app, 200)
     _type(app, window, "2+3*4=")
     if window.value_label.text() != "14":
@@ -80,7 +90,7 @@ def _check_saved_state(app, folder: Path) -> list[str]:
     window.close()
 
     restored = MainWindow(settings, HistoryStore(history_path))
-    restored.show()
+    _show_quietly(restored)
     _wait(app, 100)
     if [entry.result for entry in restored.history.entries] != ["14"]:
         problems.append("history was not restored")

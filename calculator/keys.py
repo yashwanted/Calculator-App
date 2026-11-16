@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Optional
 
 from PySide6.QtCore import Qt
@@ -54,6 +55,38 @@ BUTTON_ROWS: tuple[tuple[tuple[str, str, str, str], ...], ...] = (
     ),
 )
 
+
+
+@dataclass(frozen=True)
+class ScientificKey:
+    """A scientific button, with the function it becomes while 2nd is on."""
+
+    label: str
+    key: str
+    tooltip: str
+    second_label: str = ""
+    second_key: str = ""
+    second_tooltip: str = ""
+
+
+# "second" and "angle" are handled by the window, not the engine.
+SCIENTIFIC_ROWS: tuple[tuple[ScientificKey, ...], ...] = (
+    (
+        ScientificKey("2nd", "second", "More functions"),
+        ScientificKey("sin", "sin", "Sine  (S)", "sin⁻¹", "asin", "Inverse sine  (Shift+S)"),
+        ScientificKey("cos", "cos", "Cosine  (O)", "cos⁻¹", "acos", "Inverse cosine  (Shift+O)"),
+        ScientificKey("tan", "tan", "Tangent  (G)", "tan⁻¹", "atan", "Inverse tangent  (Shift+G)"),
+        ScientificKey("Deg", "angle", "Degrees or radians  (D)"),
+    ),
+    (
+        ScientificKey("log", "log", "Log base 10", "10ˣ", "pow10", "10 to the power"),
+        ScientificKey("ln", "ln", "Natural log", "eˣ", "exp", "e to the power"),
+        ScientificKey("xʸ", "^", "Power  (^)", "ʸ√x", "root", "Root: x, then this, then y"),
+        ScientificKey("n!", "fact", "Factorial  (!)", "∛x", "cbrt", "Cube root"),
+        ScientificKey("π", "pi", "Pi  (P)", "e", "e", "Euler's number  (E)"),
+    ),
+)
+
 # Keys identified by the text they type.
 TEXT_KEYS = {
     **{digit: digit for digit in "0123456789"},
@@ -72,6 +105,8 @@ TEXT_KEYS = {
     "%": "%",
     "(": "(",
     ")": ")",
+    "^": "^",
+    "!": "fact",
 }
 
 # Letter shortcuts. The Shift state is checked first, for M- versus M+.
@@ -85,6 +120,19 @@ LETTER_KEYS = {
     Qt.Key.Key_M: "M+",
     Qt.Key.Key_K: "MR",
     Qt.Key.Key_L: "MC",
+    Qt.Key.Key_S: "sin",
+    Qt.Key.Key_O: "cos",
+    Qt.Key.Key_G: "tan",
+    Qt.Key.Key_P: "pi",
+    Qt.Key.Key_E: "e",
+}
+
+# The same letters with Shift held.
+SHIFT_LETTER_KEYS = {
+    Qt.Key.Key_M: "M-",
+    Qt.Key.Key_S: "asin",
+    Qt.Key.Key_O: "acos",
+    Qt.Key.Key_G: "atan",
 }
 
 SPECIAL_KEYS = {
@@ -110,8 +158,8 @@ def engine_key_for_event(event: QKeyEvent) -> Optional[str]:
     key = Qt.Key(event.key())
     if key in SPECIAL_KEYS:
         return SPECIAL_KEYS[key]
-    if key == Qt.Key.Key_M and modifiers & Qt.KeyboardModifier.ShiftModifier:
-        return "M-"
+    if modifiers & Qt.KeyboardModifier.ShiftModifier and key in SHIFT_LETTER_KEYS:
+        return SHIFT_LETTER_KEYS[key]
     if event.text() in TEXT_KEYS:
         return TEXT_KEYS[event.text()]
     return LETTER_KEYS.get(key)
@@ -134,6 +182,12 @@ KEYBOARD_SHORTCUTS = (
     ("Reciprocal (1/x)", "I"),
     ("Memory add, subtract", "M, Shift+M"),
     ("Memory recall, clear", "K, L"),
+    ("Power, factorial", "^, !"),
+    ("Sine, cosine, tangent", "S, O, G"),
+    ("Inverse sine, cosine, tangent", "Shift+S, Shift+O, Shift+G"),
+    ("Pi, Euler's number", "P, E"),
+    ("Degrees or radians", "D"),
+    ("Standard, Scientific mode", "Cmd+1, Cmd+2"),
     ("Copy result", "Cmd+C"),
     ("Paste number or expression", "Cmd+V"),
     ("Show or hide history", "H or Cmd+Y"),
@@ -165,4 +219,21 @@ SPOKEN_NAMES = {
     "%": "Percent",
     "negate": "Change sign",
     ".": "Decimal point",
+    "sin": "Sine",
+    "cos": "Cosine",
+    "tan": "Tangent",
+    "asin": "Inverse sine",
+    "acos": "Inverse cosine",
+    "atan": "Inverse tangent",
+    "log": "Log base ten",
+    "ln": "Natural log",
+    "pow10": "Ten to the power",
+    "exp": "e to the power",
+    "^": "Power",
+    "root": "Root",
+    "fact": "Factorial",
+    "cbrt": "Cube root",
+    "pi": "Pi",
+    "e": "Eulers number",
+    "second": "Second functions",
 }
