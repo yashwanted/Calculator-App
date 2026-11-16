@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from PySide6.QtCore import (
@@ -54,11 +55,15 @@ from .engine import (
     RADIANS,
     TOO_LONG_MESSAGE,
     Calculator,
+    format_number,
+    plain_number,
 )
 from . import history as history_module
-from .history import HistoryEntry, HistoryStore
+from . import numfmt
+from .history import KIND_CALCULATION, HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
+from .settings_window import MAX_DECIMAL_PLACES, SettingsWindow
 from .keys import (
     BUTTON_ROWS,
     KEYBOARD_SHORTCUTS,
@@ -96,6 +101,8 @@ VIEW_LABELS = {VIEW_STANDARD: "Standard", VIEW_SCIENTIFIC: "Scientific"}
 DEFAULT_SCIENTIFIC_HEIGHT = 116
 MODE_ANIMATION_MS = 180
 ROWS_GAP = 8  # The spacing between the scientific rows and the keypad.
+MAX_UNDO = 200  # Steps of Undo kept.
+COMPACT_SIZE = QSize(300, 430)
 # Shares of spare height. The keypad's six rows are 3 + 5 × 5 = 28 shares (in
 # quarters, to keep these whole numbers), the two scientific rows 8, and the
 # display takes a quarter as much as the keypad.
@@ -132,6 +139,23 @@ class MainWindow(QMainWindow):
         self._mode_animation: Optional[QVariantAnimation] = None
         self._rows_height = 0  # Height of the scientific rows, set on switching.
         self._rows_offset = 0  # How much taller the window currently is for them.
+        self.number_format = numfmt.format_for(self.settings.value("numberFormat", ""))
+        self.always_on_top = self.settings.value("alwaysOnTop", False, type=bool)
+        self.auto_updates = self.settings.value("checkUpdates", True, type=bool)
+        self.auto_rates = self.settings.value("downloadRates", True, type=bool)
+        self._compact = False
+        # What compact mode put away: (geometry, history open, scientific rows).
+        self._normal_state: Optional[tuple[QByteArray, bool, bool]] = None
+        # Undo and redo. Each undo step is ("engine", snapshot) or ("history", None).
+        self._undo_stack: list[tuple[str, Optional[tuple]]] = []
+        self._redo_stack: list[tuple] = []
+        self._settings_window: Optional[SettingsWindow] = None
+        places = self.settings.value("decimalPlaces", -1, type=int)
+        self.engine.decimal_places = (
+            places if 0 <= places <= MAX_DECIMAL_PLACES else None
+        )
+        self.engine.memory = self._read_saved_memory()
+        self._saved_memory = self.engine.memory
 
         # Short-lived messages shown in place of the normal display text.
         self._value_message: Optional[str] = None
@@ -167,8 +191,26 @@ class MainWindow(QMainWindow):
         self._share_height_with_rows(self._view_mode == VIEW_SCIENTIFIC)
         self._sync_view_controls()
         self._sync_scientific_keys()
+        self._apply_number_format()
+        if self.always_on_top:
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self.always_on_top_action.setChecked(self.always_on_top)
         self._restore_geometry()
+        if self.settings.value("compact", False, type=bool):
+            self.set_compact(True)
         self._refresh()
+
+    def _read_saved_memory(self) -> Optional[Decimal]:
+        text = str(self.settings.value("memory", ""))
+        try:
+            value = Decimal(text) if text else None
+        except InvalidOperation:
+            return None
+        return value if value is not None and value.is_finite() else None
+
+    @property
+    def theme_mode(self) -> str:
+        return self._theme_mode
 
     # --- Construction -------------------------------------------------------
 
@@ -183,7 +225,8 @@ class MainWindow(QMainWindow):
         pane = QVBoxLayout()
         pane.setContentsMargins(14, 10, 14, 14)
         pane.setSpacing(4)
-        pane.addLayout(self._build_toolbar())
+        self.toolbar_widget = self._build_toolbar()
+        pane.addWidget(self.toolbar_widget)
 
         self.expression_label = FitLabel(
             max_pixels=17, min_pixels=11, weight=QFont.Weight.Normal
@@ -216,9 +259,12 @@ class MainWindow(QMainWindow):
         self.history_panel.focus_released.connect(self.setFocus)
         self.history_panel.width_requested.connect(self._resize_history_panel)
         self.history_panel.width_settled.connect(self._save_settings)
+        self.history_panel.undo_offered.connect(
+            lambda: self._undo_stack.append(("history", None))
+        )
         root.addWidget(self.history_panel)
 
-    def _build_toolbar(self) -> QHBoxLayout:
+    def _build_toolbar(self) -> QWidget:
         self.theme_button = IconButton(MODE_SYSTEM)
         self.theme_button.setAccessibleName("Appearance")
         self.theme_button.clicked.connect(self._cycle_theme_mode)
@@ -240,7 +286,9 @@ class MainWindow(QMainWindow):
         self.history_button.setToolTip("Show or hide history  (H)")
         self.history_button.clicked.connect(self._set_history_open)
 
-        toolbar = QHBoxLayout()
+        container = QWidget()
+        toolbar = QHBoxLayout(container)
+        toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(8)
         toolbar.addWidget(self.theme_button)
         toolbar.addWidget(self.memory_indicator)
@@ -256,7 +304,7 @@ class MainWindow(QMainWindow):
         # Balances the two controls on the left, so the switch sits centred.
         toolbar.addSpacing(24 + toolbar.spacing())
         toolbar.addWidget(self.history_button)
-        return toolbar
+        return container
 
     def _build_scientific_panel(self) -> QWidget:
         panel = QWidget()
@@ -320,6 +368,10 @@ class MainWindow(QMainWindow):
         self.undo_action.setShortcut(QKeySequence.StandardKey.Undo)
         self.undo_action.triggered.connect(self.undo)
         edit.addAction(self.undo_action)
+        self.redo_action = QAction("Redo", self)
+        self.redo_action.setShortcut(QKeySequence.StandardKey.Redo)
+        self.redo_action.triggered.connect(self.redo)
+        edit.addAction(self.redo_action)
         edit.addSeparator()
         copy_action = QAction("Copy Result", self)
         copy_action.setShortcut(QKeySequence.StandardKey.Copy)
@@ -356,6 +408,11 @@ class MainWindow(QMainWindow):
             mode_group.addAction(action)
             view.addAction(action)
             self.view_actions[mode] = action
+        self.compact_action = QAction("Compact", self)
+        self.compact_action.setCheckable(True)
+        self.compact_action.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self.compact_action.triggered.connect(self.set_compact)
+        view.addAction(self.compact_action)
         view.addSeparator()
 
         appearance = view.addMenu("Appearance")
@@ -378,6 +435,12 @@ class MainWindow(QMainWindow):
         close_action.setShortcut(QKeySequence.StandardKey.Close)
         close_action.triggered.connect(self.close)
         window_menu.addAction(close_action)
+        window_menu.addSeparator()
+        self.always_on_top_action = QAction("Always on Top", self)
+        self.always_on_top_action.setCheckable(True)
+        self.always_on_top_action.setShortcut(QKeySequence("Ctrl+Shift+T"))
+        self.always_on_top_action.triggered.connect(self.set_always_on_top)
+        window_menu.addAction(self.always_on_top_action)
 
         help_menu = bar.addMenu("Help")
         # On macOS, Qt moves this into the app menu, where About belongs.
@@ -385,6 +448,12 @@ class MainWindow(QMainWindow):
         about_action.setMenuRole(QAction.MenuRole.AboutRole)
         about_action.triggered.connect(self.show_about)
         help_menu.addAction(about_action)
+        # Likewise moved to the app menu, as "Settings…" with Cmd+comma.
+        settings_action = QAction("Settings…", self)
+        settings_action.setMenuRole(QAction.MenuRole.PreferencesRole)
+        settings_action.setShortcut(QKeySequence.StandardKey.Preferences)
+        settings_action.triggered.connect(self.show_settings)
+        help_menu.addAction(settings_action)
         shortcuts_action = QAction("Keyboard Shortcuts", self)
         shortcuts_action.triggered.connect(lambda: self.shortcuts_box().exec())
         help_menu.addAction(shortcuts_action)
@@ -446,6 +515,8 @@ class MainWindow(QMainWindow):
         """Switch keypads, growing or shrinking the window to fit the rows."""
         if mode not in VIEW_MODES:
             return
+        if self._compact:
+            self.set_compact(False)  # Choosing a mode leaves compact mode.
         if mode == self._view_mode:
             self._sync_view_controls()
             return
@@ -492,7 +563,10 @@ class MainWindow(QMainWindow):
 
         def place(offset: int) -> None:
             self._rows_offset = offset
-            panel.setFixedHeight(max(0, offset - ROWS_GAP))
+            # The gap opens first, then the rows: together exactly ``offset``.
+            gap = min(ROWS_GAP, offset)
+            self._keys.setSpacing(gap)
+            panel.setFixedHeight(offset - gap)
             if can_resize:
                 self.resize(self.width(), base_height + offset)
 
@@ -501,6 +575,7 @@ class MainWindow(QMainWindow):
             place(target)
             if not show:
                 panel.setVisible(False)
+            self._keys.setSpacing(ROWS_GAP)
             self._share_height_with_rows(show)
             self._release_scientific_panel()
             if can_resize:
@@ -510,6 +585,7 @@ class MainWindow(QMainWindow):
                 self.resize(self.width(), base_height + target)
 
         if show and not panel.isVisible():
+            self._keys.setSpacing(0)
             panel.setFixedHeight(0)
             panel.setVisible(True)
         if not animate or reduced_motion() or not self.isVisible():
@@ -550,10 +626,16 @@ class MainWindow(QMainWindow):
 
     def toggle_angle_mode(self) -> None:
         mode = RADIANS if self.engine.angle_mode == DEGREES else DEGREES
+        self.set_angle_mode(mode)
+        self.announce("Radians" if mode == RADIANS else "Degrees")
+
+    def set_angle_mode(self, mode: str) -> None:
+        if mode not in (DEGREES, RADIANS):
+            return
         self.engine.angle_mode = mode
         self.settings.setValue("angleMode", mode)
         self._sync_scientific_keys()
-        self.announce("Radians" if mode == RADIANS else "Degrees")
+        self._sync_settings_window()
 
     def _sync_scientific_keys(self) -> None:
         """Update labels, tooltips and spoken names for 2nd and the angle unit."""
@@ -581,6 +663,7 @@ class MainWindow(QMainWindow):
         """Forward a key to the engine, then update the screen."""
         if QApplication.focusWidget() in (self.history_panel.search, self.history_panel.list):
             self.setFocus()  # Using the keypad takes the keyboard back to it.
+        before = self.engine.snapshot()
         try:
             self.engine.press(key)
             completed = self.engine.take_completed()
@@ -596,11 +679,45 @@ class MainWindow(QMainWindow):
         except Exception:  # A bug must never take down the whole app.
             logger.exception("Unexpected error handling key %r", key)
             self.engine.all_clear()
+        self._remember(before)
         self._clear_messages(refresh=False)
         if self.engine.limit_reached:
             self._show_expression_message(TOO_LONG_MESSAGE)
             self.announce(TOO_LONG_MESSAGE)
             return
+        self._refresh()
+
+    # --- Undo and redo ------------------------------------------------------
+
+    def _remember(self, before: tuple) -> None:
+        """Make the change since ``before`` undoable, if anything changed."""
+        if self.engine.snapshot() != before:
+            self._undo_stack.append(("engine", before))
+            del self._undo_stack[:-MAX_UNDO]
+            self._redo_stack.clear()
+
+    def undo(self) -> None:
+        """Cmd+Z: step back through what was typed, or put back history that
+        was just cleared or deleted, whichever happened last."""
+        while self._undo_stack:
+            kind, state = self._undo_stack.pop()
+            if kind == "history":
+                if self.history_panel.undo():
+                    return
+                continue  # Already undone, or no longer possible: skip it.
+            self._redo_stack.append(self.engine.snapshot())
+            self.engine.restore(state)
+            self._clear_messages(refresh=False)
+            self._refresh()
+            return
+
+    def redo(self) -> None:
+        """Cmd+Shift+Z: reapply the last step that Undo took back."""
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(("engine", self.engine.snapshot()))
+        self.engine.restore(self._redo_stack.pop())
+        self._clear_messages(refresh=False)
         self._refresh()
 
     def announce(self, message: str) -> None:
@@ -647,19 +764,24 @@ class MainWindow(QMainWindow):
             self.paste_clipboard()
 
     def copy_result(self) -> None:
-        text = self.engine.copy_text
+        # Copied without grouping, but with the chosen decimal separator.
+        text = self.engine.copy_text.replace(".", self.number_format.decimal)
         if text:
             QGuiApplication.clipboard().setText(text)
             self._show_expression_message("Copied")
             self.announce("Copied")
 
     def paste_clipboard(self) -> None:
-        text = QGuiApplication.clipboard().text()
+        text = numfmt.to_canonical(
+            QGuiApplication.clipboard().text(), self.number_format
+        )
+        before = self.engine.snapshot()
         try:
             accepted = self.engine.paste(text)
         except Exception:
             logger.exception("Unexpected error pasting")
             accepted = False
+        self._remember(before)
         if accepted:
             self._clear_messages(refresh=False)
             self._refresh()
@@ -675,7 +797,8 @@ class MainWindow(QMainWindow):
     def _refresh(self) -> None:
         """Copy the engine's state to the screen."""
         engine = self.engine
-        value = self._value_message or engine.display.replace("-", "−")
+        shown = engine.display if engine.error else self._localized(engine.display)
+        value = self._value_message or shown.replace("-", "−")
         is_error = self._value_message is not None or engine.error is not None
         self.value_label.set_text(value)
         self.value_label.set_color(self.theme.error if is_error else self.theme.text)
@@ -684,20 +807,165 @@ class MainWindow(QMainWindow):
         )
         self.value_label.setAccessibleName(value if is_error else f"Result {value}")
 
-        expression = self._expression_message or engine.expression
+        full_expression = self._localized(engine.expression)
+        expression = self._expression_message or full_expression
         self.expression_label.set_text(expression)
-        self.expression_label.setToolTip(engine.expression)
+        self.expression_label.setToolTip(full_expression)
         self.expression_label.setAccessibleName(expression)
         self.expression_label.set_color(
             self.theme.accent if self._expression_message else self.theme.muted
         )
 
         self.memory_indicator.setVisible(engine.has_memory)
-        self.memory_indicator.setToolTip(
-            f"Memory: {engine.memory_display.replace('-', '−')}"
-        )
+        memory = self._localized(engine.memory_display).replace("-", "−")
+        self.memory_indicator.setToolTip(f"Memory: {memory}")
         self.buttons["MC"].setEnabled(engine.has_memory)
         self.buttons["MR"].setEnabled(engine.has_memory)
+        if engine.memory != self._saved_memory:
+            # Kept between launches, so saved as soon as it changes.
+            self._saved_memory = engine.memory
+            self.settings.setValue(
+                "memory", "" if engine.memory is None else str(engine.memory)
+            )
+
+    # --- Number format ------------------------------------------------------
+
+    def _localized(self, text: str) -> str:
+        """Engine text, rewritten with the chosen separators."""
+        return numfmt.localize(text, self.number_format)
+
+    def _history_result(self, entry: HistoryEntry) -> str:
+        """An entry's result, in the current number format and decimal places."""
+        if entry.kind == KIND_CALCULATION:
+            try:
+                value = Decimal(entry.value)
+            except InvalidOperation:
+                return self._localized(entry.result)
+            return self._localized(format_number(value, self.engine.decimal_places))
+        return self._localized(entry.result)
+
+    def _history_copy_text(self, entry: HistoryEntry) -> str:
+        """What Copy Result puts on the clipboard: no grouping, full value."""
+        if entry.kind == KIND_CALCULATION:
+            try:
+                text = plain_number(Decimal(entry.value))
+            except InvalidOperation:
+                text = entry.result.replace(",", "")
+            return text.replace(".", self.number_format.decimal)
+        return self._localized(entry.result)
+
+    def _apply_number_format(self) -> None:
+        """Bring everything showing numbers in line with the settings."""
+        panel = self.history_panel
+        panel.format_expression = self._localized
+        panel.format_result = self._history_result
+        panel.copy_result_text = self._history_copy_text
+        panel.canonical_query = lambda text: numfmt.to_canonical(
+            text, self.number_format
+        )
+        panel.refresh()
+        self.buttons["."].set_label(self.number_format.decimal)
+        self._refresh()
+
+    def set_number_format(self, key: str) -> None:
+        self.number_format = numfmt.format_for(key)
+        self.settings.setValue("numberFormat", self.number_format.key)
+        self._apply_number_format()
+
+    def set_decimal_places(self, places: Optional[int]) -> None:
+        """Fix the decimal places shown for results; None is automatic."""
+        valid = places is not None and 0 <= places <= MAX_DECIMAL_PLACES
+        self.engine.decimal_places = places if valid else None
+        self.settings.setValue("decimalPlaces", places if valid else -1)
+        self._apply_number_format()
+
+    # --- Settings -----------------------------------------------------------
+
+    def show_settings(self) -> None:
+        if self._settings_window is None:
+            self._settings_window = SettingsWindow(self)
+        self._settings_window.sync()
+        self._settings_window.show()
+        self._settings_window.raise_()
+        self._settings_window.activateWindow()
+
+    def _sync_settings_window(self) -> None:
+        if self._settings_window is not None:
+            self._settings_window.sync()
+
+    def set_always_on_top(self, on: bool) -> None:
+        self.always_on_top = bool(on)
+        self.settings.setValue("alwaysOnTop", self.always_on_top)
+        self.always_on_top_action.setChecked(self.always_on_top)
+        was_visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.always_on_top)
+        if was_visible:
+            self.show()  # Changing a window flag hides the window.
+        self._sync_settings_window()
+
+    def set_auto_updates(self, on: bool) -> None:
+        self.auto_updates = bool(on)
+        self.settings.setValue("checkUpdates", self.auto_updates)
+
+    def set_auto_rates(self, on: bool) -> None:
+        self.auto_rates = bool(on)
+        self.settings.setValue("downloadRates", self.auto_rates)
+
+    def reset_settings(self) -> None:
+        """Back to how the app first starts. History and memory are kept."""
+        self.set_theme_mode(MODE_SYSTEM)
+        self.set_number_format(numfmt.DEFAULT_FORMAT.key)
+        self.set_decimal_places(None)
+        self.set_angle_mode(DEGREES)
+        self.set_always_on_top(False)
+        self.set_auto_updates(True)
+        self.set_auto_rates(True)
+        self._sync_settings_window()
+
+    # --- Compact mode -------------------------------------------------------
+
+    def set_compact(self, on: bool) -> None:
+        """Show just the display and keypad in a small window, or go back."""
+        on = bool(on)
+        self.compact_action.setChecked(on)
+        if on == self._compact:
+            return
+        self._compact = on
+        if self._mode_animation is not None:
+            self._mode_animation.stop()
+            self._mode_animation = None
+            self._release_scientific_panel()
+        rows = self.scientific_panel
+        if on:
+            self._normal_state = (
+                self.saveGeometry(),
+                self.history_panel.isVisibleTo(self),
+                self._view_mode == VIEW_SCIENTIFIC,
+            )
+            self.toolbar_widget.setVisible(False)
+            self.history_panel.setVisible(False)
+            rows.setVisible(False)
+            self._share_height_with_rows(False)
+            self.centralWidget().layout().activate()
+            self.layout().activate()
+            self.resize(COMPACT_SIZE)
+        else:
+            geometry, history_open, scientific = self._normal_state or (
+                None,
+                False,
+                False,
+            )
+            self.toolbar_widget.setVisible(True)
+            self.history_panel.setVisible(history_open)
+            rows.setVisible(scientific)
+            self._share_height_with_rows(scientific)
+            self._normal_state = None
+            self.centralWidget().layout().activate()
+            self.layout().activate()
+            if geometry is not None:
+                self.restoreGeometry(geometry)
+        self._sync_history_controls()
+        self.settings.setValue("compact", on)
 
     def _show_value_message(self, message: str) -> None:
         self._value_message = message
@@ -719,13 +987,17 @@ class MainWindow(QMainWindow):
     # --- History ------------------------------------------------------------
 
     def _load_history_entry(self, entry: HistoryEntry) -> None:
+        before = self.engine.snapshot()
         self.engine.load_value(entry.value)
+        self._remember(before)
         self._clear_messages(refresh=False)
         self._refresh()
 
     def _load_history_calculation(self, entry: HistoryEntry) -> None:
         """Put a past calculation back in the display, ready to edit."""
+        before = self.engine.snapshot()
         if self.engine.load_expression(entry.calculation):
+            self._remember(before)
             self._clear_messages(refresh=False)
             self._refresh()
         else:
@@ -737,10 +1009,6 @@ class MainWindow(QMainWindow):
 
     def _clear_history(self) -> None:
         self.history_panel.clear_history()
-
-    def undo(self) -> None:
-        """Cmd+Z: put back a history clear or delete."""
-        self.history_panel.undo()
 
     def find_in_history(self) -> None:
         """Cmd+F: open the history panel and put the keyboard in its search."""
@@ -794,6 +1062,8 @@ class MainWindow(QMainWindow):
 
     def _set_history_open(self, is_open: bool) -> None:
         """Show or hide the panel, widening the window rather than the keypad."""
+        if is_open and self._compact:
+            self.set_compact(False)  # The panel doesn't fit in compact mode.
         if is_open == self.history_panel.isVisible():
             self._sync_history_controls()
             return
@@ -818,9 +1088,12 @@ class MainWindow(QMainWindow):
     # --- Themes -------------------------------------------------------------
 
     def set_theme_mode(self, mode: str) -> None:
+        if mode not in THEME_MODES:
+            return
         self._theme_mode = mode
         self.settings.setValue("theme", mode)
         self._apply_theme_mode()
+        self._sync_settings_window()
 
     def _cycle_theme_mode(self) -> None:
         index = THEME_MODES.index(self._theme_mode)
@@ -929,8 +1202,15 @@ class MainWindow(QMainWindow):
     # --- Persistence --------------------------------------------------------
 
     def _save_settings(self) -> None:
-        self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("historyOpen", self.history_panel.isVisibleTo(self))
+        if self._compact and self._normal_state is not None:
+            # Save what compact mode put away, so leaving it later restores it.
+            geometry, history_open, _scientific = self._normal_state
+        else:
+            geometry = self.saveGeometry()
+            history_open = self.history_panel.isVisibleTo(self)
+        self.settings.setValue("geometry", geometry)
+        self.settings.setValue("historyOpen", history_open)
+        self.settings.setValue("compact", self._compact)
         self.settings.setValue("historyWidth", self.history_panel.width())
         self.settings.setValue("theme", self._theme_mode)
         self.settings.setValue("viewMode", self._view_mode)

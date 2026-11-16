@@ -10,7 +10,17 @@ from __future__ import annotations
 from datetime import date
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEvent, QModelIndex, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPoint,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -68,8 +78,9 @@ class _HistoryDelegate(QStyledItemDelegate):
     ROW_HEIGHT = 62
     HEADER_HEIGHT = 30
 
-    def __init__(self, parent: QObject):
-        super().__init__(parent)
+    def __init__(self, panel: "HistoryPanel"):
+        super().__init__(panel)
+        self.panel = panel
         self.theme = DARK_THEME
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
@@ -115,7 +126,9 @@ class _HistoryDelegate(QStyledItemDelegate):
             top,
             align,
             QFontMetricsF(font).elidedText(
-                entry.expression, Qt.TextElideMode.ElideLeft, top.width()
+                self.panel.format_expression(entry.expression),
+                Qt.TextElideMode.ElideLeft,
+                top.width(),
             ),
         )
 
@@ -127,7 +140,7 @@ class _HistoryDelegate(QStyledItemDelegate):
             bottom,
             align,
             QFontMetricsF(font).elidedText(
-                entry.result.replace("-", "−"),
+                self.panel.format_result(entry).replace("-", "−"),
                 Qt.TextElideMode.ElideRight,
                 bottom.width(),
             ),
@@ -188,6 +201,7 @@ class HistoryPanel(QFrame):
     width_requested = Signal(int)
     width_settled = Signal()
     changed = Signal()  # The history itself was changed from the panel.
+    undo_offered = Signal()  # A clear or delete happened that Undo can put back.
 
     def __init__(self, store: HistoryStore):
         super().__init__()
@@ -196,6 +210,13 @@ class HistoryPanel(QFrame):
         self._undo_entries: Optional[list[HistoryEntry]] = None
         self._drag_start_width = HISTORY_PANEL_WIDTH
         self.today: Callable[[], date] = date.today  # Replaceable in tests.
+        # Set by the window, to show numbers in the chosen format.
+        self.format_expression: Callable[[str], str] = lambda text: text
+        self.format_result: Callable[[HistoryEntry], str] = lambda entry: entry.result
+        self.copy_result_text: Callable[[HistoryEntry], str] = (
+            lambda entry: entry.result.replace(",", "")
+        )
+        self.canonical_query: Callable[[str], str] = lambda text: text
         self.confirm_clear: Callable[[int], bool] = self._ask_to_clear
         self.setObjectName("historyPanel")
         self.setFixedWidth(HISTORY_PANEL_WIDTH)
@@ -306,7 +327,8 @@ class HistoryPanel(QFrame):
         """Rebuild the list: pinned entries first, then the rest by day."""
         selected = self.selected_entry()
         self.list.clear()
-        shown = [entry for entry in self.store.entries if matches(entry, self._query)]
+        query = self.canonical_query(self._query)
+        shown = [entry for entry in self.store.entries if matches(entry, query)]
         pinned = [entry for entry in shown if entry.pinned]
         if pinned:
             self._add_header("Pinned")
@@ -345,8 +367,8 @@ class HistoryPanel(QFrame):
     def _add_entry(self, entry: HistoryEntry) -> None:
         item = QListWidgetItem()
         item.setData(_ENTRY_ROLE, entry)
-        result = entry.result.replace("-", "−")
-        spoken = f"{entry.expression} {result}"
+        result = self.format_result(entry).replace("-", "−")
+        spoken = f"{self.format_expression(entry.expression)} {result}"
         tooltip = [spoken]
         if time_label(entry):
             tooltip.append(time_label(entry))
@@ -495,8 +517,13 @@ class HistoryPanel(QFrame):
         add("Use Result", lambda: self.use_result.emit(entry))
         add("Use Calculation", lambda: self.use_calculation.emit(entry), is_calculation)
         menu.addSeparator()
-        add("Copy Result", lambda: self._copy(entry.result.replace(",", "")))
-        add("Copy Calculation", lambda: self._copy(f"{entry.expression} {entry.result}"))
+        add("Copy Result", lambda: self._copy(self.copy_result_text(entry)))
+        add(
+            "Copy Calculation",
+            lambda: self._copy(
+                f"{self.format_expression(entry.expression)} {self.format_result(entry)}"
+            ),
+        )
         menu.addSeparator()
         add("Unpin" if entry.pinned else "Pin", lambda: self.toggle_pin(entry))
         add("Delete", lambda: self.delete_entry(entry))
@@ -579,6 +606,7 @@ class HistoryPanel(QFrame):
         self.clear_button.setVisible(False)
         self.undo_bar.setVisible(True)
         self._undo_timer.start(UNDO_BAR_MS)
+        self.undo_offered.emit()
 
     def _hide_undo_bar(self) -> None:
         self._undo_timer.stop()

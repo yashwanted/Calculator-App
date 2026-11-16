@@ -546,19 +546,28 @@ def evaluate(text: str, degrees: bool = True) -> Decimal:
 # --- Formatting -------------------------------------------------------------
 
 
-def format_number(value: Decimal) -> str:
+def format_number(value: Decimal, places: Optional[int] = None) -> str:
     """Format for display: ``1,234,567.89``, or ``1.5e+20`` when very large/small.
 
-    Uses a plain ASCII minus so that it is easy to compare and copy; the UI may
-    swap it for a typographic one.
+    ``places`` fixes the number of decimal places shown, rounding half up and
+    keeping trailing zeros; ``None`` shows as many as the value needs. Uses a
+    plain ASCII minus so that it is easy to compare and copy; the UI may swap
+    it for a typographic one.
     """
-    if value.is_zero():
+    if value.is_zero() and places is None:
         return "0"
     with localcontext() as context:
         context.prec = MAX_DISPLAY_DIGITS
         context.rounding = ROUND_HALF_UP
         rounded = (+value).normalize()
     exponent = rounded.adjusted()
+    if places is not None and (rounded.is_zero() or exponent <= MAX_FIXED_EXPONENT):
+        with localcontext() as context:
+            context.prec = MAX_DISPLAY_DIGITS + places + 2
+            fixed = rounded.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+        if fixed.is_zero():
+            fixed = abs(fixed)  # Never "-0.00".
+        return _group_thousands(format(fixed, "f"))
     if MIN_FIXED_EXPONENT <= exponent <= MAX_FIXED_EXPONENT:
         return _group_thousands(format(rounded, "f"))
     sign, digits, _ = rounded.as_tuple()
@@ -674,7 +683,42 @@ class Calculator:
         self.limit_reached = False
         # Angle unit for sin, cos, tan and their inverses.
         self.angle_mode = DEGREES
+        # Decimal places shown for results; None shows as many as needed.
+        self.decimal_places: Optional[int] = None
         self._reset()
+
+    def snapshot(self) -> tuple:
+        """Everything needed to return to this exact state later, for Undo."""
+        return (
+            tuple(self._tokens),
+            self._entry,
+            self._entry_locked,
+            self._shown,
+            self._after_result,
+            self._result_expression,
+            self._last_operation,
+            self._replace_operand,
+            self._error,
+            self.memory,
+        )
+
+    def restore(self, state: tuple) -> None:
+        """Return to a state saved by ``snapshot``."""
+        (
+            tokens,
+            self._entry,
+            self._entry_locked,
+            self._shown,
+            self._after_result,
+            self._result_expression,
+            self._last_operation,
+            self._replace_operand,
+            self._error,
+            self.memory,
+        ) = state
+        self._tokens = list(tokens)
+        self._completed = None
+        self.limit_reached = False
 
     def _evaluate(self, tokens: list[Token]) -> Decimal:
         return evaluate_tokens(tokens, self.angle_mode == DEGREES)
@@ -712,7 +756,7 @@ class Calculator:
             return self._error
         if self._entry is not None:
             return _group_thousands(self._entry)
-        return format_number(self._shown)
+        return format_number(self._shown, self.decimal_places)
 
     @property
     def expression(self) -> str:
