@@ -2,24 +2,43 @@
 
 Storage problems are never fatal: a missing or corrupt file means an empty
 history, and a failed save leaves the in-memory history working normally.
+
+File format. Version 2 is an object::
+
+    {"version": 2, "entries": [{"expression": ..., "result": ..., "value": ...,
+                                "timestamp": ..., "pinned": ..., "kind": ...}]}
+
+Version 1 (Calculator 1.0) was a bare list of entries holding only the first
+three fields. It still loads; the first save rewrites it as version 2, after
+keeping a copy as ``history-v1-backup.json``.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
+import shutil
 import sys
 import tempfile
-from dataclasses import asdict, dataclass
+import time
+from dataclasses import asdict, dataclass, replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 APP_FOLDER_NAME = "Calculator"
+FORMAT_VERSION = 2
+# Unpinned entries kept. Pinned entries are never dropped to make room.
 MAX_ENTRIES = 500
 
+KIND_CALCULATION = "calculation"
+KIND_CONVERSION = "conversion"
 
-def default_history_path() -> Path:
-    """Return the per-user history file path for this platform."""
+
+def app_data_folder() -> Path:
+    """The per-user folder for this app's data files."""
     home = Path.home()
     if sys.platform == "darwin":
         base = home / "Library" / "Application Support"
@@ -27,7 +46,12 @@ def default_history_path() -> Path:
         base = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
     else:
         base = Path(os.environ.get("XDG_DATA_HOME", home / ".local" / "share"))
-    return base / APP_FOLDER_NAME / "history.json"
+    return base / APP_FOLDER_NAME
+
+
+def default_history_path() -> Path:
+    """Return the per-user history file path for this platform."""
+    return app_data_folder() / "history.json"
 
 
 @dataclass(frozen=True)
@@ -35,6 +59,24 @@ class HistoryEntry:
     expression: str  # As displayed, e.g. "2 + 3 × 4 =".
     result: str  # As displayed, e.g. "1,234.5".
     value: str  # Full-precision value that gets loaded back on click.
+    timestamp: Optional[float] = None  # Seconds since 1970; None if from 1.0.
+    pinned: bool = False
+    kind: str = KIND_CALCULATION
+
+    @property
+    def when(self) -> Optional[datetime]:
+        """The local date and time of the calculation, if it was recorded."""
+        if self.timestamp is None:
+            return None
+        try:
+            return datetime.fromtimestamp(self.timestamp)
+        except (OverflowError, OSError, ValueError):
+            return None
+
+    @property
+    def calculation(self) -> str:
+        """The expression without its trailing equals sign."""
+        return self.expression.rstrip().removesuffix("=").rstrip()
 
 
 class HistoryStore:
@@ -42,36 +84,100 @@ class HistoryStore:
 
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path is not None else default_history_path()
+        self._needs_backup = False
         self.entries: list[HistoryEntry] = self._load()
+        self._trim()
 
-    def add(self, expression: str, result: str, value: str) -> HistoryEntry:
-        entry = HistoryEntry(expression, result, value)
+    # --- Changing the history -----------------------------------------------
+
+    def add(
+        self,
+        expression: str,
+        result: str,
+        value: str,
+        kind: str = KIND_CALCULATION,
+        timestamp: Optional[float] = None,
+    ) -> HistoryEntry:
+        entry = HistoryEntry(
+            expression,
+            result,
+            value,
+            timestamp=time.time() if timestamp is None else timestamp,
+            kind=kind,
+        )
         self.entries.insert(0, entry)
-        del self.entries[MAX_ENTRIES:]
+        self._trim()
         self._save()
         return entry
+
+    def remove(self, entry: HistoryEntry) -> None:
+        index = self._index(entry)
+        if index is not None:
+            del self.entries[index]
+            self._save()
+
+    def set_pinned(self, entry: HistoryEntry, pinned: bool) -> HistoryEntry:
+        """Pin or unpin an entry, returning the entry that replaces it."""
+        index = self._index(entry)
+        if index is None:
+            return entry
+        updated = replace(entry, pinned=pinned)
+        self.entries[index] = updated
+        self._trim()
+        self._save()
+        return updated
 
     def clear(self) -> None:
         self.entries.clear()
         self._save()
+
+    def replace_all(self, entries: Iterable[HistoryEntry]) -> None:
+        """Put back an earlier list of entries, to undo a clear or delete."""
+        self.entries = list(entries)
+        self._save()
+
+    def _index(self, entry: HistoryEntry) -> Optional[int]:
+        # By identity first: two identical calculations are different entries.
+        for index, candidate in enumerate(self.entries):
+            if candidate is entry:
+                return index
+        for index, candidate in enumerate(self.entries):
+            if candidate == entry:
+                return index
+        return None
+
+    def _trim(self) -> None:
+        """Drop the oldest unpinned entries beyond the limit."""
+        unpinned = 0
+        kept = []
+        for entry in self.entries:
+            if not entry.pinned:
+                unpinned += 1
+                if unpinned > MAX_ENTRIES:
+                    continue
+            kept.append(entry)
+        self.entries = kept
+
+    # --- Loading and saving -------------------------------------------------
 
     def _load(self) -> list[HistoryEntry]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
-        if not isinstance(data, list):
+        if isinstance(data, list):
+            items = data  # Version 1.
+            self._needs_backup = bool(data)
+        elif isinstance(data, dict) and isinstance(data.get("entries"), list):
+            items = data["entries"]
+        else:
             return []
         entries = []
-        for item in data[:MAX_ENTRIES]:
+        for item in items:
+            entry = _entry_from_json(item)
             # Skip anything malformed rather than discarding the whole file.
-            if isinstance(item, dict) and all(
-                isinstance(item.get(field), str)
-                for field in ("expression", "result", "value")
-            ):
-                entries.append(
-                    HistoryEntry(item["expression"], item["result"], item["value"])
-                )
+            if entry is not None:
+                entries.append(entry)
         return entries
 
     def _save(self) -> None:
@@ -79,8 +185,16 @@ class HistoryStore:
         temporary_path = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._needs_backup:
+                # Calculator 1.0 can't read the new format, so keep its file.
+                backup = self.path.with_name("history-v1-backup.json")
+                shutil.copyfile(self.path, backup)
+                self._needs_backup = False
             payload = json.dumps(
-                [asdict(entry) for entry in self.entries],
+                {
+                    "version": FORMAT_VERSION,
+                    "entries": [_entry_to_json(entry) for entry in self.entries],
+                },
                 ensure_ascii=False,
                 indent=2,
             )
@@ -96,3 +210,115 @@ class HistoryStore:
                     os.unlink(temporary_path)
                 except OSError:
                     pass
+
+
+def _entry_from_json(item: object) -> Optional[HistoryEntry]:
+    if not isinstance(item, dict):
+        return None
+    required = ("expression", "result", "value")
+    if not all(isinstance(item.get(field), str) for field in required):
+        return None
+    timestamp = item.get("timestamp")
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+        timestamp = None
+    kind = item.get("kind")
+    return HistoryEntry(
+        item["expression"],
+        item["result"],
+        item["value"],
+        timestamp=timestamp,
+        pinned=item.get("pinned") is True,
+        kind=kind if kind in (KIND_CALCULATION, KIND_CONVERSION) else KIND_CALCULATION,
+    )
+
+
+def _entry_to_json(entry: HistoryEntry) -> dict:
+    data = asdict(entry)
+    # Leave out defaults, to keep the file small and easy to read.
+    if entry.timestamp is None:
+        del data["timestamp"]
+    if not entry.pinned:
+        del data["pinned"]
+    if entry.kind == KIND_CALCULATION:
+        del data["kind"]
+    return data
+
+
+# --- Searching ----------------------------------------------------------------
+
+_SEARCH_EQUIVALENTS = str.maketrans(
+    {"×": "*", "÷": "/", "−": "-", "–": "-", ",": None, " ": None, " ": None}
+)
+
+
+def _searchable(text: str) -> str:
+    """Lower-case, without spaces or thousands separators, and with typed
+    operators standing for the displayed ones, so "1250*2" finds "1,250 × 2"."""
+    return text.lower().translate(_SEARCH_EQUIVALENTS)
+
+
+def matches(entry: HistoryEntry, query: str) -> bool:
+    """True if the search text appears in the entry's expression or result."""
+    needle = _searchable(query)
+    if not needle:
+        return True
+    return needle in _searchable(f"{entry.expression}{entry.result}")
+
+
+# --- Grouping by day ----------------------------------------------------------
+
+
+def day_label(entry: HistoryEntry, today: Optional[date] = None) -> str:
+    """The heading an entry is listed under: Today, Yesterday or a date."""
+    when = entry.when
+    if when is None:
+        return "Earlier"
+    today = today or date.today()
+    day = when.date()
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    label = f"{day:%A} {day.day} {day:%B}"
+    return label if day.year == today.year else f"{label} {day.year}"
+
+
+def time_label(entry: HistoryEntry) -> str:
+    """The exact date and time, for a tooltip; empty if it wasn't recorded."""
+    when = entry.when
+    if when is None:
+        return ""
+    return f"{when.day} {when:%B %Y}, {when:%H:%M}"
+
+
+# --- Exporting ----------------------------------------------------------------
+
+
+def to_csv(entries: Iterable[HistoryEntry]) -> str:
+    """The history as CSV text, newest first, for a spreadsheet."""
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["Date", "Time", "Calculation", "Result", "Pinned"])
+    for entry in entries:
+        when = entry.when
+        writer.writerow(
+            [
+                f"{when:%Y-%m-%d}" if when else "",
+                f"{when:%H:%M:%S}" if when else "",
+                entry.calculation,
+                entry.result.replace(",", ""),
+                "yes" if entry.pinned else "",
+            ]
+        )
+    return output.getvalue()
+
+
+def to_text(entries: Iterable[HistoryEntry]) -> str:
+    """The history as plain text, one calculation per line, newest first."""
+    lines = []
+    for entry in entries:
+        when = entry.when
+        stamp = f"{when:%Y-%m-%d %H:%M}  " if when else ""
+        equals = "" if entry.expression.rstrip().endswith("=") else " ="
+        lines.append(f"{stamp}{entry.expression}{equals} {entry.result}")
+    return "\n".join(lines) + ("\n" if lines else "")

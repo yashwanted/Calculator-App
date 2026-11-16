@@ -169,7 +169,8 @@ def test_results_are_added_to_history_newest_first(window):
     type_text(window, "1+1=")
     type_text(window, "2*3=")
     assert [entry.result for entry in window.history.entries] == ["6", "2"]
-    assert window.history_panel.list.count() == 2
+    shown = window.history_panel.shown_entries()
+    assert [entry.result for entry in shown] == ["6", "2"]
 
 
 def test_clicking_a_history_entry_reuses_its_result(window):
@@ -177,7 +178,7 @@ def test_clicking_a_history_entry_reuses_its_result(window):
     click(window, "AC")
     panel = window.history_panel
     window._set_history_open(True)
-    item = panel.list.item(0)
+    item = panel.item_for(panel.shown_entries()[0])
     QTest.mouseClick(
         panel.list.viewport(),
         Qt.MouseButton.LeftButton,
@@ -261,16 +262,15 @@ def test_a_crashing_engine_key_is_contained(window, monkeypatch):
 
 
 def test_history_panel_never_shows_more_than_is_kept(window, monkeypatch):
-    from calculator import history, history_panel
+    from calculator import history
 
     monkeypatch.setattr(history, "MAX_ENTRIES", 5)
-    monkeypatch.setattr(history_panel, "MAX_ENTRIES", 5)
     for number in range(8):
         type_text(window, f"{number}+1=")
     assert len(window.history.entries) == 5
-    assert window.history_panel.list.count() == 5
-    newest = window.history_panel.list.item(0).data(Qt.ItemDataRole.AccessibleTextRole)
-    assert newest == "7 + 1 = 8"
+    shown = window.history_panel.shown_entries()
+    assert len(shown) == 5
+    assert f"{shown[0].expression} {shown[0].result}" == "7 + 1 = 8"
 
 
 def test_keys_ignored_at_the_length_limit_say_why(window):

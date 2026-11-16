@@ -35,9 +35,11 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -53,6 +55,7 @@ from .engine import (
     TOO_LONG_MESSAGE,
     Calculator,
 )
+from . import history as history_module
 from .history import HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
@@ -139,7 +142,9 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_menus()
-        self.history_panel.set_entries(self.history.entries)
+        self.history_panel.set_panel_width(
+            self.settings.value("historyWidth", HISTORY_PANEL_WIDTH, type=int)
+        )
 
         # Everything is restored from settings before the window first appears.
         mode = str(self.settings.value("theme", MODE_SYSTEM))
@@ -204,7 +209,13 @@ class MainWindow(QMainWindow):
         self._pane, self._keys = pane, keys
         root.addLayout(pane, 1)
 
-        self.history_panel = HistoryPanel(self._load_history_entry, self._clear_history)
+        self.history_panel = HistoryPanel(self.history)
+        self.history_panel.use_result.connect(self._load_history_entry)
+        self.history_panel.use_calculation.connect(self._load_history_calculation)
+        self.history_panel.message.connect(self._show_feedback)
+        self.history_panel.focus_released.connect(self.setFocus)
+        self.history_panel.width_requested.connect(self._resize_history_panel)
+        self.history_panel.width_settled.connect(self._save_settings)
         root.addWidget(self.history_panel)
 
     def _build_toolbar(self) -> QHBoxLayout:
@@ -298,16 +309,31 @@ class MainWindow(QMainWindow):
         """Native menu bar, which also owns the Cmd shortcuts."""
         bar = self.menuBar()
 
+        file_menu = bar.addMenu("File")
+        export_action = QAction("Export History…", self)
+        export_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        export_action.triggered.connect(self.export_history)
+        file_menu.addAction(export_action)
+
         edit = bar.addMenu("Edit")
+        self.undo_action = QAction("Undo", self)
+        self.undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        self.undo_action.triggered.connect(self.undo)
+        edit.addAction(self.undo_action)
+        edit.addSeparator()
         copy_action = QAction("Copy Result", self)
         copy_action.setShortcut(QKeySequence.StandardKey.Copy)
-        copy_action.triggered.connect(self.copy_result)
+        copy_action.triggered.connect(self._copy_shortcut)
         edit.addAction(copy_action)
         paste_action = QAction("Paste", self)
         paste_action.setShortcut(QKeySequence.StandardKey.Paste)
-        paste_action.triggered.connect(self.paste_clipboard)
+        paste_action.triggered.connect(self._paste_shortcut)
         edit.addAction(paste_action)
         edit.addSeparator()
+        find_action = QAction("Find in History", self)
+        find_action.setShortcut(QKeySequence.StandardKey.Find)
+        find_action.triggered.connect(self.find_in_history)
+        edit.addAction(find_action)
         clear_action = QAction("Clear History", self)
         clear_action.triggered.connect(self._clear_history)
         edit.addAction(clear_action)
@@ -409,7 +435,7 @@ class MainWindow(QMainWindow):
             width = DEFAULT_WINDOW_SIZE.width()
             height = DEFAULT_WINDOW_SIZE.height()
             if self.history_panel.isVisibleTo(self):
-                width += HISTORY_PANEL_WIDTH
+                width += self.history_panel.width()
             if self._view_mode == VIEW_SCIENTIFIC:
                 height += DEFAULT_SCIENTIFIC_HEIGHT
             self.resize(width, height)
@@ -553,6 +579,8 @@ class MainWindow(QMainWindow):
 
     def press(self, key: str) -> None:
         """Forward a key to the engine, then update the screen."""
+        if QApplication.focusWidget() in (self.history_panel.search, self.history_panel.list):
+            self.setFocus()  # Using the keypad takes the keyboard back to it.
         try:
             self.engine.press(key)
             completed = self.engine.take_completed()
@@ -560,7 +588,8 @@ class MainWindow(QMainWindow):
                 entry = self.history.add(
                     completed.expression, completed.result, completed.value
                 )
-                self.history_panel.prepend(entry)
+                self.history_panel.forget_undo()
+                self.history_panel.refresh()
                 self.announce(entry.result.replace("-", "−"))
             elif self.engine.error is not None:
                 self.announce(self.engine.display)
@@ -601,6 +630,21 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     # --- Copy and paste -----------------------------------------------------
+
+    def _copy_shortcut(self) -> None:
+        """Cmd+C: in the search box it copies text, otherwise the result."""
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit):
+            focused.copy()
+        else:
+            self.copy_result()
+
+    def _paste_shortcut(self) -> None:
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit):
+            focused.paste()
+        else:
+            self.paste_clipboard()
 
     def copy_result(self) -> None:
         text = self.engine.copy_text
@@ -679,9 +723,74 @@ class MainWindow(QMainWindow):
         self._clear_messages(refresh=False)
         self._refresh()
 
+    def _load_history_calculation(self, entry: HistoryEntry) -> None:
+        """Put a past calculation back in the display, ready to edit."""
+        if self.engine.load_expression(entry.calculation):
+            self._clear_messages(refresh=False)
+            self._refresh()
+        else:
+            self._show_feedback("Can't reuse this one")
+
+    def _show_feedback(self, message: str) -> None:
+        self._show_expression_message(message)
+        self.announce(message)
+
     def _clear_history(self) -> None:
-        self.history.clear()
-        self.history_panel.set_entries([])
+        self.history_panel.clear_history()
+
+    def undo(self) -> None:
+        """Cmd+Z: put back a history clear or delete."""
+        self.history_panel.undo()
+
+    def find_in_history(self) -> None:
+        """Cmd+F: open the history panel and put the keyboard in its search."""
+        self._set_history_open(True)
+        self.history_panel.focus_search()
+
+    def export_history(self) -> None:
+        """Ask where to save, then write the history as CSV or plain text."""
+        if not self.history.entries:
+            self._show_feedback("No history to export")
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self,
+            "Export History",
+            "Calculator History.csv",
+            "Spreadsheet, CSV (*.csv);;Plain text (*.txt)",
+        )
+        if path:
+            self.write_history_export(path)
+
+    def write_history_export(self, path: str) -> bool:
+        """Write the history to ``path``: plain text for .txt, otherwise CSV."""
+        entries = self.history.entries
+        if path.lower().endswith(".txt"):
+            text = history_module.to_text(entries)
+        else:
+            text = history_module.to_csv(entries)
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as file:
+                file.write(text)
+        except OSError:
+            logger.warning("Could not export the history to %s", path)
+            self._show_feedback("Couldn't save the file")
+            return False
+        self._show_feedback("History exported")
+        return True
+
+    def _resize_history_panel(self, width: int) -> None:
+        """Dragging the panel's edge: widen the window, not squeeze the keypad."""
+        panel = self.history_panel
+        before = panel.width()
+        after = panel.set_panel_width(width)
+        if after != before and not (self.isMaximized() or self.isFullScreen()):
+            # The edge being dragged is the panel's left one, so the window
+            # grows to the left and the keypad stays the same size.
+            geometry = self.geometry()
+            geometry.setLeft(geometry.left() - (after - before))
+            self.centralWidget().layout().activate()
+            self.layout().activate()
+            self.setGeometry(geometry)
 
     def _set_history_open(self, is_open: bool) -> None:
         """Show or hide the panel, widening the window rather than the keypad."""
@@ -690,7 +799,8 @@ class MainWindow(QMainWindow):
             return
         can_resize = not (self.isMaximized() or self.isFullScreen())
         # Measure first: showing the panel can itself grow the window to fit.
-        delta = HISTORY_PANEL_WIDTH if is_open else -HISTORY_PANEL_WIDTH
+        panel_width = self.history_panel.width()
+        delta = panel_width if is_open else -panel_width
         target_width = self.width() + delta
         self.history_panel.setVisible(is_open)
         if can_resize:
@@ -759,6 +869,22 @@ class MainWindow(QMainWindow):
             }}
             #historyTitle {{ color: {theme.text}; background: transparent; }}
             #historyEmpty {{ color: {theme.muted}; background: transparent; }}
+            #historyUndoLabel {{ color: {theme.muted}; background: transparent; }}
+            #historyUndo {{
+                color: {theme.accent}; background: transparent; border: none;
+                padding: 0 6px;
+            }}
+            #historySearch {{
+                color: {theme.text};
+                background: {theme.row_hover};
+                border: 1px solid transparent;
+                border-radius: 8px;
+                padding: 0 8px;
+                selection-background-color: {theme.accent_soft};
+                selection-color: {theme.text};
+            }}
+            #historySearch:focus {{ border-color: {theme.accent}; }}
+            #historySearch:disabled {{ color: {theme.muted}; }}
             #historyList {{ background: transparent; outline: none; }}
             #historyList QScrollBar:vertical {{
                 background: transparent; width: 8px; margin: 2px;
@@ -805,6 +931,7 @@ class MainWindow(QMainWindow):
     def _save_settings(self) -> None:
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("historyOpen", self.history_panel.isVisibleTo(self))
+        self.settings.setValue("historyWidth", self.history_panel.width())
         self.settings.setValue("theme", self._theme_mode)
         self.settings.setValue("viewMode", self._view_mode)
         self.settings.setValue("angleMode", self.engine.angle_mode)

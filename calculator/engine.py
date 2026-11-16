@@ -180,7 +180,15 @@ _OPERATOR_ALIASES = {
     "^": "^",
     "root": "root",  # x ʸ√ y: the y-th root of x. Only entered with its key.
 }
-_DISPLAY_OPERATORS = {"+": "+", "-": "−", "*": "×", "/": "÷", "^": "^", "root": "ʸ√"}
+_ROOT_SYMBOL = "ʸ√"
+_DISPLAY_OPERATORS = {
+    "+": "+",
+    "-": "−",
+    "*": "×",
+    "/": "÷",
+    "^": "^",
+    "root": _ROOT_SYMBOL,
+}
 _POWER_OPERATORS = ("^", "root")
 _SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 
@@ -250,6 +258,9 @@ def tokenize(text: str) -> list[Token]:
         elif text.startswith("**", position):
             tokens.append(TOKEN_POWER)
             position += 2
+        elif text.startswith(_ROOT_SYMBOL, position):
+            tokens.append(_op("root"))  # As the app writes it: 8 ʸ√ 3.
+            position += len(_ROOT_SYMBOL)
         elif char in _OPERATOR_ALIASES:
             tokens.append(_op(_OPERATOR_ALIASES[char]))
             position += 1
@@ -1274,6 +1285,45 @@ class Calculator:
     def load_value(self, text: str) -> None:
         """Load a value (from the history) as the current operand."""
         self._insert_value(Decimal(text))
+
+    def load_expression(self, text: str) -> bool:
+        """Replace the calculation with an earlier one, ready to edit.
+
+        ``text`` is an expression as the app displays it, such as ``12 + 3``.
+        Unlike ``paste``, nothing is evaluated to a result: the expression is
+        simply put back, with its last number open for typing or deleting.
+        Returns False, changing nothing, if the text can't be understood.
+        """
+        self.limit_reached = False
+        try:
+            tokens = tokenize(text.strip().removesuffix("=").strip())
+            self._evaluate([*tokens, *[TOKEN_RP] * self._count_unclosed(tokens)])
+        except DomainError:
+            pass  # A calculation that ended in an error can still be edited.
+        except DivideByZeroError:
+            pass
+        except CalcError:
+            return False
+        if not tokens or len(tokens) > MAX_TOKENS:
+            return False
+        self._reset()
+        self._tokens = tokens
+        last = tokens[-1]
+        text = plain_number(last.value) if last.kind == NUM else ""
+        can_retype = (
+            last.kind == NUM
+            and not _is_constant(last)
+            and last.value >= 0
+            and "e" not in text
+            and Decimal(text) == last.value
+        )
+        if can_retype:
+            # Reopen the last number, so digits and Delete carry on from it.
+            self._tokens.pop()
+            self._entry = text
+        else:
+            self._refresh_shown()
+        return True
 
     def paste(self, text: str) -> bool:
         """Paste a number or expression. Returns False, changing nothing, if

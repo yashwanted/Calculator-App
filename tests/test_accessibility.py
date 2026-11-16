@@ -87,8 +87,9 @@ def test_history_rows_are_readable(window):
         window.press(key)
     panel = window.history_panel
     assert spoken(panel.list) == "Past calculations"
-    row = QAccessible.queryAccessibleInterface(panel.list).child(0)
-    assert row.text(NAME) == "4 − 9 = −5"
+    rows = QAccessible.queryAccessibleInterface(panel.list)
+    names = [rows.child(index).text(NAME) for index in range(rows.childCount())]
+    assert names == ["Today", "4 − 9 = −5"]
 
 
 # --- Announcements ------------------------------------------------------------
