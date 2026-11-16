@@ -14,11 +14,17 @@ Grammar (lowest to highest precedence)::
 
     expression := term (("+" | "-") term)*
     term       := factor (("*" | "/") factor)*
-    factor     := ("+" | "-" | "√") factor | postfix
-    postfix    := primary ("%" | "²")*
-    primary    := NUMBER | "(" expression ")"
+    factor     := ("+" | "-" | "√") factor | power
+    power      := postfix (("^" | "ʸ√") factor)?
+    postfix    := primary ("%" | "²" | "!")*
+    primary    := NUMBER | CONSTANT | "(" expression ")" | call
+    call       := FUNCTION ("(" expression ")" | factor)
 
-Implicit multiplication such as ``2(3+4)`` is made explicit by the tokenizer.
+So ``−2^2`` is −4, ``2^3^2`` is 2^(3^2), and ``sin(30)^2`` squares the sine.
+FUNCTION is one of sin, cos, tan, their inverses, log, ln and ∛; the scientific
+maths itself is in ``mathfuncs``.
+Implicit multiplication such as ``2(3+4)`` or ``2π`` is made explicit by the
+tokenizer.
 """
 
 from __future__ import annotations
@@ -38,6 +44,8 @@ from decimal import (
 )
 from functools import wraps
 from typing import Callable, Optional
+
+from . import mathfuncs
 
 # --- Limits -----------------------------------------------------------------
 
@@ -68,6 +76,7 @@ DIVIDE_BY_ZERO_MESSAGE = "Can't divide by zero"
 INVALID_INPUT_MESSAGE = "Invalid input"
 TOO_LONG_MESSAGE = "Maximum length reached"
 TOO_LARGE_MESSAGE = "Number too large"
+UNDEFINED_MESSAGE = "Not defined"
 
 
 class CalcError(Exception):
@@ -91,9 +100,19 @@ class NumberTooLargeError(CalcError):
     message = TOO_LARGE_MESSAGE
 
 
+class DomainError(CalcError):
+    """A function has no real value here, such as ln(−1) or tan(90°)."""
+
+    message = UNDEFINED_MESSAGE
+
+
 # --- Tokens -----------------------------------------------------------------
 
 NUM, OP, LP, RP, PCT, SQ, SQRT = "num", "op", "(", ")", "%", "²", "√"
+FUNC, FACT = "func", "!"
+
+# Angle units for the trigonometric functions.
+DEGREES, RADIANS = "deg", "rad"
 
 
 @dataclass(frozen=True)
@@ -118,6 +137,31 @@ TOKEN_RP = Token(RP, ")")
 TOKEN_PCT = Token(PCT, "%")
 TOKEN_SQ = Token(SQ, "²")
 TOKEN_SQRT = Token(SQRT, "√")
+TOKEN_FACT = Token(FACT, "!")
+TOKEN_POWER = Token(OP, "^")
+
+# Function names, and how each is written in the expression line.
+_FUNCTION_LABELS = {
+    "sin": "sin",
+    "cos": "cos",
+    "tan": "tan",
+    "asin": "sin⁻¹",
+    "acos": "cos⁻¹",
+    "atan": "tan⁻¹",
+    "log": "log",
+    "ln": "ln",
+    "cbrt": "∛",
+}
+
+# Constants are number tokens that keep their symbol as their text.
+CONSTANTS = {
+    "pi": Token(NUM, "π", mathfuncs.pi(WORKING_DIGITS)),
+    "e": Token(NUM, "e", mathfuncs.e(WORKING_DIGITS)),
+}
+
+
+def _is_constant(token: Token) -> bool:
+    return token.kind == NUM and token.text in ("π", "e")
 
 # Maps every accepted spelling of an operator to its canonical symbol.
 _OPERATOR_ALIASES = {
@@ -133,15 +177,35 @@ _OPERATOR_ALIASES = {
     "·": "*",
     "/": "/",
     "÷": "/",
+    "^": "^",
+    "root": "root",  # x ʸ√ y: the y-th root of x. Only entered with its key.
 }
-_DISPLAY_OPERATORS = {"+": "+", "-": "−", "*": "×", "/": "÷"}
+_DISPLAY_OPERATORS = {"+": "+", "-": "−", "*": "×", "/": "÷", "^": "^", "root": "ʸ√"}
+_POWER_OPERATORS = ("^", "root")
+_SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 
 _NUMBER_RE = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 _MISPLACED_COMMA_RE = re.compile(r",(?!\d{3}(?!\d))")
 _SQRT_WORD_RE = re.compile(r"sqrt", re.IGNORECASE)
+# Words accepted when pasting, longest first so "asin" isn't read as "a" "sin".
+_WORD_RE = re.compile(
+    r"arcsin|arccos|arctan|asin|acos|atan|sin|cos|tan|log10|log|ln|cbrt|pi",
+    re.IGNORECASE,
+)
+_WORD_FUNCTIONS = {
+    "arcsin": "asin",
+    "arccos": "acos",
+    "arctan": "atan",
+    "log10": "log",
+}
+_INVERSE_SUFFIX = "⁻¹"
+_SUPERSCRIPT_RE = re.compile(f"⁻?[{_SUPERSCRIPTS}]+")
 
 # Tokens after which an operand is complete.
-_ENDS_OPERAND = {NUM, RP, PCT, SQ}
+_ENDS_OPERAND = {NUM, RP, PCT, SQ, FACT}
+# Tokens written before their operand, and after it.
+_PREFIX_KINDS = (SQRT, FUNC)
+_POSTFIX_KINDS = (PCT, SQ, FACT)
 
 
 def _is_binary_position(tokens: list[Token], index: int) -> bool:
@@ -170,23 +234,64 @@ def tokenize(text: str) -> list[Token]:
                 raise InvalidInputError()
             tokens.append(_number_token(match.group()))
             position = match.end()
+        elif match := _WORD_RE.match(text, position):
+            word = match.group().lower()
+            position = match.end()
+            if word == "pi":
+                tokens.append(CONSTANTS["pi"])
+                continue
+            name = _WORD_FUNCTIONS.get(word, word)
+            if name in ("sin", "cos", "tan") and text.startswith(
+                _INVERSE_SUFFIX, position
+            ):
+                name = "a" + name  # sin⁻¹ is how the app itself writes asin.
+                position += len(_INVERSE_SUFFIX)
+            tokens.append(Token(FUNC, name))
+        elif text.startswith("**", position):
+            tokens.append(TOKEN_POWER)
+            position += 2
         elif char in _OPERATOR_ALIASES:
             tokens.append(_op(_OPERATOR_ALIASES[char]))
             position += 1
-        elif char in ("(", ")", "%", "²", "√"):
+        elif char in ("(", ")", "%", "√", "!"):
             tokens.append(
                 {
                     "(": TOKEN_LP,
                     ")": TOKEN_RP,
                     "%": TOKEN_PCT,
-                    "²": TOKEN_SQ,
                     "√": TOKEN_SQRT,
+                    "!": TOKEN_FACT,
                 }[char]
             )
             position += 1
+        elif char == "∛":
+            tokens.append(Token(FUNC, "cbrt"))
+            position += 1
+        elif char == "π":
+            tokens.append(CONSTANTS["pi"])
+            position += 1
+        elif char == "e":
+            tokens.append(CONSTANTS["e"])
+            position += 1
+        elif match := _SUPERSCRIPT_RE.match(text, position):
+            tokens.extend(_superscript_tokens(match.group()))
+            position = match.end()
         else:
             raise InvalidInputError()
     return _insert_implicit_multiplication(tokens)
+
+
+def _superscript_tokens(text: str) -> list[Token]:
+    """Tokens for a raised exponent: ² stays a square, ³ becomes ^3, ⁻¹ ^−1."""
+    if text == "²":
+        return [TOKEN_SQ]
+    negative = text.startswith("⁻")
+    digits = "".join(str(_SUPERSCRIPTS.index(char)) for char in text.lstrip("⁻"))
+    tokens = [TOKEN_POWER]
+    if negative:
+        tokens.append(_op("-"))
+    tokens.append(_number_token(digits))
+    return tokens
 
 
 def _number_token(text: str) -> Token:
@@ -198,13 +303,20 @@ def _number_token(text: str) -> Token:
 
 
 def _insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
-    """Rewrite ``2(3)``, ``(2)(3)``, ``(2)3`` and ``2√9`` with an explicit ×."""
+    """Rewrite ``2(3)``, ``(2)(3)``, ``(2)3``, ``2√9``, ``2sin(30)`` and ``2π``
+    with an explicit ×."""
     result: list[Token] = []
     for token in tokens:
         if result:
-            previous = result[-1].kind
-            if (previous in _ENDS_OPERAND and token.kind in (LP, SQRT)) or (
-                previous == RP and token.kind == NUM
+            previous = result[-1]
+            after_operand = previous.kind in _ENDS_OPERAND
+            if (
+                (after_operand and token.kind in (LP, *_PREFIX_KINDS))
+                or (after_operand and _is_constant(token))
+                or (
+                    (previous.kind == RP or _is_constant(previous))
+                    and token.kind == NUM
+                )
             ):
                 result.append(_op("*"))
         result.append(token)
@@ -217,8 +329,9 @@ def _insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
 class _Parser:
     """Recursive-descent evaluator over a token list."""
 
-    def __init__(self, tokens: list[Token]):
+    def __init__(self, tokens: list[Token], degrees: bool = True):
         self.tokens = tokens
+        self.degrees = degrees
         self.position = 0
         self.depth = 0
 
@@ -290,20 +403,36 @@ class _Parser:
                 if value < 0:
                     raise InvalidInputError()
                 return value.sqrt(), False
-            return self._postfix()
+            return self._power()
         finally:
             self.depth -= 1
+
+    def _power(self) -> tuple[Decimal, bool]:
+        base, is_percent = self._postfix()
+        symbol = self._peek_operator(*_POWER_OPERATORS)
+        if symbol is None:
+            return base, is_percent
+        self.position += 1
+        # Parsing the right side as a factor makes powers right-associative
+        # and allows a sign, as in 2^−3.
+        right, _ = self._factor()
+        if symbol == "^":
+            return mathfuncs.power(base, right), False
+        return mathfuncs.root(base, right), False
 
     def _postfix(self) -> tuple[Decimal, bool]:
         value = self._primary()
         is_percent = False
-        while (token := self._peek()) is not None and token.kind in (PCT, SQ):
+        while (token := self._peek()) is not None and token.kind in _POSTFIX_KINDS:
             self.position += 1
             if token.kind == PCT:
                 value = value / 100
                 is_percent = True
-            else:
+            elif token.kind == SQ:
                 value = value * value
+                is_percent = False
+            else:
+                value = mathfuncs.factorial(value)
                 is_percent = False
         return value, is_percent
 
@@ -316,14 +445,48 @@ class _Parser:
             assert token.value is not None
             return token.value
         if token.kind == LP:
+            return self._parenthesized()
+        if token.kind == FUNC:
             self.position += 1
-            value, _ = self._expression()
-            closing = self._peek()
-            if closing is None or closing.kind != RP:
-                raise InvalidInputError()
-            self.position += 1
-            return value
+            following = self._peek()
+            if following is not None and following.kind == LP:
+                # sin(30)^2 squares the sine: only the brackets are its argument.
+                argument = self._parenthesized()
+            else:
+                argument, _ = self._factor()  # Written without brackets: sin 30.
+            return _apply_function(token.text, argument, self.degrees)
         raise InvalidInputError()
+
+    def _parenthesized(self) -> Decimal:
+        self.position += 1
+        value, _ = self._expression()
+        closing = self._peek()
+        if closing is None or closing.kind != RP:
+            raise InvalidInputError()
+        self.position += 1
+        return value
+
+
+def _apply_function(name: str, value: Decimal, degrees: bool) -> Decimal:
+    if name == "sin":
+        return mathfuncs.sin(value, degrees)
+    if name == "cos":
+        return mathfuncs.cos(value, degrees)
+    if name == "tan":
+        return mathfuncs.tan(value, degrees)
+    if name == "asin":
+        return mathfuncs.asin(value, degrees)
+    if name == "acos":
+        return mathfuncs.acos(value, degrees)
+    if name == "atan":
+        return mathfuncs.atan(value, degrees)
+    if name == "log":
+        return mathfuncs.log10(value)
+    if name == "ln":
+        return mathfuncs.ln(value)
+    if name == "cbrt":
+        return mathfuncs.root(value, Decimal(3))
+    raise InvalidInputError()
 
 
 def _working_context() -> Context:
@@ -345,23 +508,28 @@ def _round_result(value: Decimal) -> Decimal:
         return Decimal(0) if rounded.is_zero() else rounded
 
 
-def evaluate_tokens(tokens: list[Token]) -> Decimal:
-    """Evaluate tokens, raising a ``CalcError`` subclass on any failure."""
+def evaluate_tokens(tokens: list[Token], degrees: bool = True) -> Decimal:
+    """Evaluate tokens, raising a ``CalcError`` subclass on any failure.
+
+    ``degrees`` chooses the angle unit for the trigonometric functions.
+    """
     try:
         with localcontext(_working_context()):
-            value = _Parser(tokens).parse()
+            value = _Parser(tokens, degrees).parse()
         return _round_result(value)
-    except DivisionByZero as error:
+    except (DivisionByZero, ZeroDivisionError) as error:
         raise DivideByZeroError() from error
-    except Overflow as error:
+    except (Overflow, OverflowError) as error:
         raise NumberTooLargeError() from error
+    except mathfuncs.DomainError as error:
+        raise DomainError() from error
     except (DecimalException, RecursionError) as error:
         raise InvalidInputError() from error
 
 
-def evaluate(text: str) -> Decimal:
+def evaluate(text: str, degrees: bool = True) -> Decimal:
     """Evaluate an expression string, e.g. ``evaluate("2 + 3 × 4") == 14``."""
-    return evaluate_tokens(tokenize(text))
+    return evaluate_tokens(tokenize(text), degrees)
 
 
 # --- Formatting -------------------------------------------------------------
@@ -404,8 +572,17 @@ def plain_number(value: Decimal) -> str:
 def _render_tokens(tokens: list[Token]) -> str:
     """Build the human-readable expression, e.g. ``2 + √(9) × 4``."""
     parts: list[str] = []
-    for index, token in enumerate(tokens):
-        if token.kind == OP:
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.kind == OP and token.text == "^":
+            raised = _raised_exponent(tokens, index)
+            if raised is not None:
+                parts.append(raised)  # 2³ rather than 2^3.
+                index += 2
+                continue
+            parts.append("^")
+        elif token.kind == OP:
             symbol = _DISPLAY_OPERATORS[token.text]
             if _is_binary_position(tokens, index):
                 parts.append(f" {symbol} ")
@@ -413,9 +590,31 @@ def _render_tokens(tokens: list[Token]) -> str:
                 parts.append(symbol)
         elif token.kind == NUM:
             parts.append(token.text.replace("-", "−"))
+        elif token.kind == FUNC:
+            parts.append(_FUNCTION_LABELS[token.text])
         else:
             parts.append(token.kind)
+        index += 1
     return "".join(parts).strip()
+
+
+def _raised_exponent(tokens: list[Token], index: int) -> Optional[str]:
+    """Superscript digits for the exponent after the ``^`` at ``index``, if it
+    is a small whole number standing on its own."""
+    if index + 1 >= len(tokens):
+        return None
+    exponent = tokens[index + 1]
+    if exponent.kind != NUM or not exponent.text.isdigit() or len(exponent.text) > 3:
+        return None
+    following = tokens[index + 2] if index + 2 < len(tokens) else None
+    if following is not None:
+        # Anything that would attach to the exponent must stay visible as such.
+        attaches = following.kind in _POSTFIX_KINDS or (
+            following.kind == OP and following.text in _POWER_OPERATORS
+        )
+        if attaches:
+            return None
+    return "".join(_SUPERSCRIPTS[int(digit)] for digit in exponent.text)
 
 
 # --- Calculator state machine -----------------------------------------------
@@ -462,7 +661,12 @@ class Calculator:
         # Set when the last key or paste was ignored because the calculation is
         # as long (or as deeply nested) as allowed, so the UI can say why.
         self.limit_reached = False
+        # Angle unit for sin, cos, tan and their inverses.
+        self.angle_mode = DEGREES
         self._reset()
+
+    def _evaluate(self, tokens: list[Token]) -> Decimal:
+        return evaluate_tokens(tokens, self.angle_mode == DEGREES)
 
     def _reset(self) -> None:
         """Clear the calculation. Memory is deliberately left untouched."""
@@ -572,7 +776,7 @@ class Calculator:
     def _operand_start(self) -> int:
         """Index of the first token of the operand at the end of the tokens."""
         index = len(self._tokens) - 1
-        while index >= 0 and self._tokens[index].kind in (PCT, SQ):
+        while index >= 0 and self._tokens[index].kind in _POSTFIX_KINDS:
             index -= 1
         if index >= 0 and self._tokens[index].kind == RP:
             depth = 0
@@ -585,7 +789,7 @@ class Calculator:
         # Include any prefix attached to the operand, such as √ or a unary −.
         while index > 0:
             previous = self._tokens[index - 1]
-            if previous.kind == SQRT or (
+            if previous.kind in _PREFIX_KINDS or (
                 previous.kind == OP and not _is_binary_position(self._tokens, index - 1)
             ):
                 index -= 1
@@ -619,7 +823,7 @@ class Calculator:
         """Append a function's operand and show the value it evaluates to."""
         start = len(self._tokens)
         self._tokens.extend(operand)  # Added first, so an error can display it.
-        value = evaluate_tokens(operand)
+        value = self._evaluate(operand)
         # Stop nesting from growing without limit, e.g. if √ is pressed forever.
         if len(operand) > MAX_OPERAND_TOKENS:
             self._tokens[start:] = [_num(value)]
@@ -628,6 +832,12 @@ class Calculator:
 
     def _insert_value(self, value: Decimal) -> None:
         """Place a value as the current operand (memory recall, history)."""
+        self._insert_operand(_num(value))
+
+    def _insert_operand(self, token: Token) -> None:
+        """Place a number or constant token as the current operand."""
+        assert token.value is not None
+        value = token.value
         if self._after_result:
             self._reset()
         self._entry = None
@@ -637,8 +847,8 @@ class Calculator:
                 self._pop_operand()
             else:
                 self._tokens.append(_op("*"))
-        self._tokens.append(_num(value))
-        self._shown = value
+        self._tokens.append(token)
+        self._shown = _round_result(value)
         self._replace_operand = False
 
     def _begin_entry(self) -> None:
@@ -660,7 +870,7 @@ class Calculator:
         self._shown = Decimal(0)
         if self._last_kind() in _ENDS_OPERAND:
             try:
-                self._shown = evaluate_tokens(self._tokens[self._operand_start() :])
+                self._shown = self._evaluate(self._tokens[self._operand_start() :])
             except CalcError:
                 pass
 
@@ -745,7 +955,7 @@ class Calculator:
         self._commit_entry()
         self._tokens.append(TOKEN_RP)
         self._replace_operand = False
-        self._shown = evaluate_tokens(self._tokens[self._operand_start() :])
+        self._shown = self._evaluate(self._tokens[self._operand_start() :])
 
     # --- Equals -------------------------------------------------------------
 
@@ -758,7 +968,7 @@ class Calculator:
         self._commit_entry()
         # Drop an unfinished tail such as "2 × (" or "(−".
         dropped_tail = False
-        while self._last_kind() in (LP, SQRT) or (
+        while self._last_kind() in (LP, *_PREFIX_KINDS) or (
             self._last_kind() == OP
             and not _is_binary_position(self._tokens, len(self._tokens) - 1)
         ):
@@ -779,7 +989,7 @@ class Calculator:
         expression = _render_tokens(tokens) + " ="
         self._result_expression = expression
         self._after_result = True
-        value = evaluate_tokens(tokens)
+        value = self._evaluate(tokens)
         self._last_operation = self._find_last_operation(tokens, value)
         self._finish(expression, value, tokens)
 
@@ -795,14 +1005,13 @@ class Calculator:
         self._result_expression = expression
         self._after_result = True
         is_calculation = tokens is None or any(
-            token.kind in (OP, PCT, SQ, SQRT) for token in tokens
+            token.kind in (OP, PCT, SQ, SQRT, FUNC, FACT) for token in tokens
         )
         if is_calculation:
             self._completed = Calculation(expression, format_number(value), str(value))
 
-    @staticmethod
     def _find_last_operation(
-        tokens: list[Token], result: Decimal
+        self, tokens: list[Token], result: Decimal
     ) -> Optional[tuple[str, Decimal]]:
         """Find the (operator, operand) that "=" repeats: the last top-level one."""
         depth = 0
@@ -816,10 +1025,10 @@ class Calculator:
                 if symbol in "+-":
                     # Using the difference gives the right answer for 200 + 10%,
                     # where the effective operand is 20 and not 0.1.
-                    left = evaluate_tokens(tokens[:index])
+                    left = self._evaluate(tokens[:index])
                     operand = result - left if symbol == "+" else left - result
                     return symbol, _round_result(operand)
-                return symbol, evaluate_tokens(tokens[index + 1 :])
+                return symbol, self._evaluate(tokens[index + 1 :])
             except CalcError:
                 return None
         return None
@@ -831,7 +1040,7 @@ class Calculator:
         tokens = [_num(self._shown), _op(symbol), _num(operand)]
         expression = _render_tokens(tokens) + " ="
         self._result_expression = expression
-        self._finish(expression, evaluate_tokens(tokens), None)
+        self._finish(expression, self._evaluate(tokens), None)
 
     # --- Clearing -----------------------------------------------------------
 
@@ -868,7 +1077,7 @@ class Calculator:
         last = self._last_kind()
         if last is None:
             return
-        if self._replace_operand or last in (PCT, SQ):
+        if self._replace_operand or last in _POSTFIX_KINDS:
             self._pop_operand()
             self._replace_operand = False
         elif last == NUM:
@@ -901,8 +1110,8 @@ class Calculator:
         """
         operand = self._take_operand()
         if len(operand) > MAX_OPERAND_TOKENS:
-            operand = [_num(evaluate_tokens(operand))]
-        fraction = evaluate_tokens([*operand, TOKEN_PCT])
+            operand = [_num(self._evaluate(operand))]
+        fraction = self._evaluate([*operand, TOKEN_PCT])
         base = self._percent_base()
         self._tokens.extend([*operand, TOKEN_PCT])
         self._shown = _round_result(base * fraction) if base is not None else fraction
@@ -923,7 +1132,7 @@ class Calculator:
             if depth < 0:
                 start = index + 1
                 break
-        return evaluate_tokens(tokens[start:-1])
+        return self._evaluate(tokens[start:-1])
 
     @_action
     def toggle_sign(self) -> None:
@@ -949,7 +1158,9 @@ class Calculator:
                 self._shown = -self._shown
                 self._replace_operand = True
                 return
-            if len(operand) == 1:
+            if len(operand) == 1 and _is_constant(operand[0]):
+                negated = [_op("-"), operand[0]]  # −π keeps its symbol.
+            elif len(operand) == 1:
                 negated = [_num(-operand[0].value)]
             elif operand[0].kind == OP and operand[0].text == "-":
                 negated = operand[1:]  # Toggling twice removes the minus.
@@ -967,16 +1178,26 @@ class Calculator:
         operand = self._take_operand()
         self._push_function_result([TOKEN_SQRT, TOKEN_LP, *operand, TOKEN_RP])
 
+    @staticmethod
+    def _as_postfix_operand(operand: list[Token]) -> list[Token]:
+        """Add brackets, unless a symbol written after the operand would
+        already apply to all of it."""
+        if len(operand) == 1 and operand[0].kind == NUM and operand[0].value >= 0:
+            return operand
+        if operand[0].kind == LP:
+            depth = 0
+            for index, token in enumerate(operand):
+                depth += (token.kind == LP) - (token.kind == RP)
+                if depth == 0:
+                    if index == len(operand) - 1:
+                        return operand  # One bracketed group already.
+                    break
+        return [TOKEN_LP, *operand, TOKEN_RP]
+
     @_action
     def square(self) -> None:
-        operand = self._take_operand()
-        is_plain_positive = (
-            len(operand) == 1 and operand[0].kind == NUM and operand[0].value >= 0
-        )
-        if is_plain_positive:
-            self._push_function_result([*operand, TOKEN_SQ])
-        else:
-            self._push_function_result([TOKEN_LP, *operand, TOKEN_RP, TOKEN_SQ])
+        operand = self._as_postfix_operand(self._take_operand())
+        self._push_function_result([*operand, TOKEN_SQ])
 
     @_action
     def reciprocal(self) -> None:
@@ -984,6 +1205,38 @@ class Calculator:
         inner = operand if len(operand) == 1 else [TOKEN_LP, *operand, TOKEN_RP]
         one = _num(Decimal(1))
         self._push_function_result([TOKEN_LP, one, _op("/"), *inner, TOKEN_RP])
+
+    # --- Scientific functions -----------------------------------------------
+
+    @_action
+    def apply_function(self, name: str) -> None:
+        """sin, cos, tan, asin, acos, atan, log, ln or cbrt of the operand."""
+        if name not in _FUNCTION_LABELS:
+            return
+        operand = self._take_operand()
+        self._push_function_result([Token(FUNC, name), TOKEN_LP, *operand, TOKEN_RP])
+
+    @_action
+    def factorial(self) -> None:
+        operand = self._as_postfix_operand(self._take_operand())
+        self._push_function_result([*operand, TOKEN_FACT])
+
+    @_action
+    def raise_base(self, base: Token) -> None:
+        """10ˣ and eˣ: raise ``base`` to the operand."""
+        operand = self._take_operand()
+        if len(operand) != 1:
+            operand = [TOKEN_LP, *operand, TOKEN_RP]
+        elif operand[0].value < 0:
+            operand = [_op("-"), _num(-operand[0].value)]
+        # The outer parentheses keep the power together as one operand.
+        self._push_function_result([TOKEN_LP, base, TOKEN_POWER, *operand, TOKEN_RP])
+
+    @_action
+    def insert_constant(self, name: str) -> None:
+        """Place π or e as the current operand."""
+        if name in CONSTANTS:
+            self._insert_operand(CONSTANTS[name])
 
     # --- Memory -------------------------------------------------------------
 
@@ -1013,7 +1266,7 @@ class Calculator:
     def _memory_change(self, amount: Decimal) -> None:
         current = self.memory if self.memory is not None else Decimal(0)
         tokens = [_num(current), _op("+"), _num(amount)]
-        self.memory = evaluate_tokens(tokens)
+        self.memory = self._evaluate(tokens)
 
     # --- Loading values from outside ----------------------------------------
 
@@ -1044,8 +1297,8 @@ class Calculator:
             self.limit_reached = True
             return False
         try:
-            value = evaluate_tokens(tokens)
-        except DivideByZeroError as error:
+            value = self._evaluate(tokens)
+        except (DivideByZeroError, DomainError, NumberTooLargeError) as error:
             self._after_result = False
             self._entry = None
             self._tokens = tokens
@@ -1093,6 +1346,11 @@ class Calculator:
             "sqrt": self.square_root,
             "square": self.square,
             "reciprocal": self.reciprocal,
+            "fact": self.factorial,
+            "pow10": lambda: self.raise_base(_num(Decimal(10))),
+            "exp": lambda: self.raise_base(CONSTANTS["e"]),
+            "pi": lambda: self.insert_constant("pi"),
+            "e": lambda: self.insert_constant("e"),
             "MC": self.memory_clear,
             "MR": self.memory_recall,
             "M+": self.memory_add,
@@ -1100,6 +1358,8 @@ class Calculator:
         }
         if key in handlers:
             handlers[key]()
+        elif key in _FUNCTION_LABELS:
+            self.apply_function(key)
         elif key in tuple("0123456789"):
             self.input_digit(key)
         elif key in _OPERATOR_ALIASES:

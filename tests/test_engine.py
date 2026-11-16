@@ -97,7 +97,11 @@ def test_decimals_are_exact():
         "1..2",
         "1.2.3",
         "1,23",
-        "2 ** 3",
+        "2 *** 3",
+        "2 ^",
+        "^ 2",
+        "sin",
+        "!5",
         "__import__('os')",
         "1 + nan",
         "Infinity",
@@ -680,7 +684,7 @@ def test_paste_valid(text, expected_display):
 
 @pytest.mark.parametrize(
     "text",
-    ["", "hello", "2 +", "1,2", ")", "2 ** 2", "1" * 501, "√(-1)", "1e99999"],
+    ["", "hello", "2 +", "1,2", ")", "2 ^^ 2", "1" * 501, "√(-1)", "1e99999"],
 )
 def test_paste_invalid_changes_nothing(text):
     calculator = press(Calculator(), "2 + 3")
