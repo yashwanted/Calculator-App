@@ -375,7 +375,7 @@ class _Segment(QAbstractButton):
         width = QFontMetricsF(ui_font(12, QFont.Weight.DemiBold)).horizontalAdvance(
             self.label
         )
-        return QSize(round(width) + 20, 26)
+        return QSize(round(width) + 14, 26)
 
     def enterEvent(self, event: QEvent) -> None:
         self._hover.to(1.0, 120)

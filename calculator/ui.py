@@ -7,6 +7,7 @@ in ``theme``, ``widgets``, ``history_panel``, ``keys`` and ``icon``.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from decimal import Decimal, InvalidOperation
@@ -59,8 +60,9 @@ from .engine import (
     plain_number,
 )
 from . import history as history_module
-from . import numfmt
-from .history import KIND_CALCULATION, HistoryEntry, HistoryStore
+from . import numfmt, units
+from .convert_panel import CONVERT_PANEL_HEIGHT, ConvertPanel
+from .history import KIND_CALCULATION, KIND_CONVERSION, HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
 from .settings_window import MAX_DECIMAL_PLACES, SettingsWindow
@@ -94,9 +96,13 @@ VALUE_TEXT_PIXELS = 76
 ERROR_TEXT_PIXELS = 32  # Errors should be readable, not shouted.
 
 # The keypads the window can show, in the order of the mode switch.
-VIEW_STANDARD, VIEW_SCIENTIFIC = "standard", "scientific"
-VIEW_MODES = (VIEW_STANDARD, VIEW_SCIENTIFIC)
-VIEW_LABELS = {VIEW_STANDARD: "Standard", VIEW_SCIENTIFIC: "Scientific"}
+VIEW_STANDARD, VIEW_SCIENTIFIC, VIEW_CONVERT = "standard", "scientific", "convert"
+VIEW_MODES = (VIEW_STANDARD, VIEW_SCIENTIFIC, VIEW_CONVERT)
+VIEW_LABELS = {
+    VIEW_STANDARD: "Standard",
+    VIEW_SCIENTIFIC: "Scientific",
+    VIEW_CONVERT: "Convert",
+}
 # Height of the scientific rows before the window has been laid out.
 DEFAULT_SCIENTIFIC_HEIGHT = 116
 MODE_ANIMATION_MS = 180
@@ -134,18 +140,19 @@ class MainWindow(QMainWindow):
         self.buttons: dict[str, CalcButton] = {}
         self._applying_mode = False
         self._view_mode = VIEW_STANDARD
+        # The keypad mode to return to from Convert's "Use in Calculator".
+        self._calculator_mode = VIEW_STANDARD
         self._second = False  # Whether the scientific keys show their 2nd functions.
         self._scientific_keys: list[tuple[CalcButton, ScientificKey]] = []
-        self._mode_animation: Optional[QVariantAnimation] = None
-        self._rows_height = 0  # Height of the scientific rows, set on switching.
-        self._rows_offset = 0  # How much taller the window currently is for them.
+        # A mode switch in progress: (the animation, what to do when it ends).
+        self._mode_animation: Optional[tuple[QVariantAnimation, object]] = None
         self.number_format = numfmt.format_for(self.settings.value("numberFormat", ""))
         self.always_on_top = self.settings.value("alwaysOnTop", False, type=bool)
         self.auto_updates = self.settings.value("checkUpdates", True, type=bool)
         self.auto_rates = self.settings.value("downloadRates", True, type=bool)
         self._compact = False
-        # What compact mode put away: (geometry, history open, scientific rows).
-        self._normal_state: Optional[tuple[QByteArray, bool, bool]] = None
+        # What compact mode put away: (geometry, history open).
+        self._normal_state: Optional[tuple[QByteArray, bool]] = None
         # Undo and redo. Each undo step is ("engine", snapshot) or ("history", None).
         self._undo_stack: list[tuple[str, Optional[tuple]]] = []
         self._redo_stack: list[tuple] = []
@@ -187,8 +194,11 @@ class MainWindow(QMainWindow):
         self.engine.angle_mode = angle if angle in (DEGREES, RADIANS) else DEGREES
         view = str(self.settings.value("viewMode", VIEW_STANDARD))
         self._view_mode = view if view in VIEW_MODES else VIEW_STANDARD
-        self.scientific_panel.setVisible(self._view_mode == VIEW_SCIENTIFIC)
-        self._share_height_with_rows(self._view_mode == VIEW_SCIENTIFIC)
+        calculator_mode = str(self.settings.value("calculatorMode", self._view_mode))
+        if calculator_mode in (VIEW_STANDARD, VIEW_SCIENTIFIC):
+            self._calculator_mode = calculator_mode
+        self._restore_conversion()
+        self._show_mode_panels()
         self._sync_view_controls()
         self._sync_scientific_keys()
         self._apply_number_format()
@@ -240,6 +250,12 @@ class MainWindow(QMainWindow):
         pane.addSpacing(2)
         pane.addWidget(self.expression_label)
         pane.addWidget(self.value_label, DISPLAY_STRETCH)
+        self.convert_panel = ConvertPanel()
+        self.convert_panel.selection_changed.connect(self._conversion_changed)
+        self.convert_panel.use_requested.connect(self.use_converted_value)
+        self.convert_panel.copy_requested.connect(self.copy_converted_value)
+        self.convert_panel.setVisible(False)
+        pane.addWidget(self.convert_panel)
         pane.addSpacing(8)
         # The scientific rows sit above the keypad, sharing its column widths.
         keys = QVBoxLayout()
@@ -442,6 +458,28 @@ class MainWindow(QMainWindow):
         self.always_on_top_action.triggered.connect(self.set_always_on_top)
         window_menu.addAction(self.always_on_top_action)
 
+        convert = bar.addMenu("Convert")
+        for text, shortcut, handler in (
+            ("Category…", "Ctrl+Shift+K", lambda: self._in_convert_mode(
+                self.convert_panel.choose_category)),
+            ("From Unit…", "Ctrl+[", lambda: self._in_convert_mode(
+                lambda: self.convert_panel.choose_unit(source=True))),
+            ("To Unit…", "Ctrl+]", lambda: self._in_convert_mode(
+                lambda: self.convert_panel.choose_unit(source=False))),
+            ("Swap Units", "Ctrl+Shift+S", lambda: self._in_convert_mode(
+                self.convert_panel.swap)),
+            (None, None, None),
+            ("Copy Converted Value", "Ctrl+Alt+C", self.copy_converted_value),
+            ("Use in Calculator", "Ctrl+Return", self.use_converted_value),
+        ):
+            if text is None:
+                convert.addSeparator()
+                continue
+            action = QAction(text, self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(lambda _=False, run=handler: run())
+            convert.addAction(action)
+
         help_menu = bar.addMenu("Help")
         # On macOS, Qt moves this into the app menu, where About belongs.
         about_action = QAction("About Calculator", self)
@@ -507,12 +545,14 @@ class MainWindow(QMainWindow):
                 width += self.history_panel.width()
             if self._view_mode == VIEW_SCIENTIFIC:
                 height += DEFAULT_SCIENTIFIC_HEIGHT
+            elif self._view_mode == VIEW_CONVERT:
+                height += CONVERT_PANEL_HEIGHT + self._pane.spacing()
             self.resize(width, height)
 
     # --- Modes --------------------------------------------------------------
 
     def set_view_mode(self, mode: str, animate: bool = True) -> None:
-        """Switch keypads, growing or shrinking the window to fit the rows."""
+        """Switch modes, growing or shrinking the window to fit what they add."""
         if mode not in VIEW_MODES:
             return
         if self._compact:
@@ -520,72 +560,105 @@ class MainWindow(QMainWindow):
         if mode == self._view_mode:
             self._sync_view_controls()
             return
-        self._view_mode = mode
+        previous, self._view_mode = self._view_mode, mode
+        if mode != VIEW_CONVERT:
+            self._calculator_mode = mode
         self.settings.setValue("viewMode", mode)
+        self.settings.setValue("calculatorMode", self._calculator_mode)
         self._sync_view_controls()
-        self._show_scientific_rows(mode == VIEW_SCIENTIFIC, animate)
+        leaving, entering = self._mode_panel(previous), self._mode_panel(mode)
+        if leaving is not None:
+            # When another panel takes its place, only the new one animates.
+            self._slide_panel(leaving, False, animate and entering is None)
+        if entering is not None:
+            self._slide_panel(entering, True, animate)
+        self._refresh()
 
-    def _show_scientific_rows(self, show: bool, animate: bool) -> None:
-        """Show or hide the rows, changing the window height by their height.
+    def _mode_panel(self, mode: str) -> Optional[QWidget]:
+        """What a mode adds above the keypad, if anything."""
+        if mode == VIEW_SCIENTIFIC:
+            return self.scientific_panel
+        if mode == VIEW_CONVERT:
+            return self.convert_panel
+        return None
 
-        The rows and the window are sized together at every step, so the keypad
-        below keeps its size throughout.
-        """
-        panel = self.scientific_panel
-        interrupted = self._mode_animation is not None
-        if interrupted:
-            self._mode_animation.stop()
+    def _show_mode_panels(self) -> None:
+        """Show just the current mode's panel, without resizing the window."""
+        current = None if self._compact else self._mode_panel(self._view_mode)
+        for panel in (self.scientific_panel, self.convert_panel):
+            panel.setVisible(panel is current)
+        self._share_height_with_rows(current is self.scientific_panel)
+
+    def _finish_mode_animation(self) -> None:
+        """Jump a mode switch that is still animating straight to its end."""
+        if self._mode_animation is not None:
+            animation, finish = self._mode_animation
             self._mode_animation = None
-        elif show == panel.isVisible():
+            animation.stop()
+            finish()
+
+    def _slide_panel(self, panel: QWidget, show: bool, animate: bool) -> None:
+        """Show or hide a mode's panel, changing the window height to match.
+
+        The panel and the window are sized together at every step, so the
+        keypad below keeps its size throughout.
+        """
+        self._finish_mode_animation()
+        if show != panel.isHidden():
             return
-        elif panel.isVisible():
-            # Leaving: the rows are whatever height the layout gave them.
-            self._rows_height = panel.height()
-            self._rows_offset = self._rows_height + ROWS_GAP
-        else:
-            # Entering: the rows get 8 of the keypad's 28 shares of height.
+        rows = panel is self.scientific_panel
+        if not rows:
+            # The convert panel has one fixed height.
+            height, gap = CONVERT_PANEL_HEIGHT, self._pane.spacing()
+        elif show:
+            # The rows get 8 of the keypad's 28 shares of height.
             keypad_height = self._keypad.geometry().height()
-            self._rows_height = (
+            gap = ROWS_GAP
+            height = (
                 round(keypad_height * SCIENTIFIC_SHARES / KEYPAD_SHARES)
                 if keypad_height > 0
                 else DEFAULT_SCIENTIFIC_HEIGHT
             )
-            self._rows_offset = 0
-        if not interrupted and self.value_label.height() > 0:
+        else:
+            height, gap = panel.height(), ROWS_GAP  # As the layout sized them.
+        if self.value_label.height() > 0:
             # Held still until the switch is over, so that all the change in
-            # height goes to the rows and none is taken from the keypad.
+            # height goes to the panel and none is taken from the keypad.
             self.value_label.setFixedHeight(self.value_label.height())
 
         can_resize = not (self.isMaximized() or self.isFullScreen())
-        start = self._rows_offset
-        target = self._rows_height + ROWS_GAP if show else 0
-        base_height = self.height() - start  # The window without the rows.
+        total = height + gap
+        start, target = (0, total) if show else (total, 0)
+        base_height = self.height() - start  # The window without the panel.
 
         def place(offset: int) -> None:
-            self._rows_offset = offset
-            # The gap opens first, then the rows: together exactly ``offset``.
-            gap = min(ROWS_GAP, offset)
-            self._keys.setSpacing(gap)
-            panel.setFixedHeight(offset - gap)
+            # The gap opens first, then the panel: together exactly ``offset``.
+            opened = min(gap, offset)
+            if rows:
+                self._keys.setSpacing(opened)
+            panel.setFixedHeight(offset - opened)
             if can_resize:
                 self.resize(self.width(), base_height + offset)
 
         def finish() -> None:
-            self._mode_animation = None
             place(target)
             if not show:
                 panel.setVisible(False)
-            self._keys.setSpacing(ROWS_GAP)
-            self._share_height_with_rows(show)
-            self._release_scientific_panel()
+            if rows:
+                self._keys.setSpacing(ROWS_GAP)
+                self._share_height_with_rows(show)
+            else:
+                panel.setFixedHeight(CONVERT_PANEL_HEIGHT)
+            self._release_held_sizes()
             if can_resize:
                 # Both layouts must recalculate, or the old minimum still holds.
                 self.centralWidget().layout().activate()
                 self.layout().activate()
                 self.resize(self.width(), base_height + target)
 
-        if show and not panel.isVisible():
-            self._keys.setSpacing(0)
+        if show:
+            if rows:
+                self._keys.setSpacing(0)
             panel.setFixedHeight(0)
             panel.setVisible(True)
         if not animate or reduced_motion() or not self.isVisible():
@@ -597,8 +670,8 @@ class MainWindow(QMainWindow):
         animation.setStartValue(float(start))
         animation.setEndValue(float(target))
         animation.valueChanged.connect(lambda value: place(round(float(value))))
-        animation.finished.connect(finish)
-        self._mode_animation = animation
+        animation.finished.connect(self._finish_mode_animation)
+        self._mode_animation = (animation, finish)
         animation.start()
 
     def _share_height_with_rows(self, shown: bool) -> None:
@@ -607,13 +680,90 @@ class MainWindow(QMainWindow):
         shares = KEYPAD_SHARES + (SCIENTIFIC_SHARES if shown else 0)
         self._pane.setStretchFactor(self._keys, shares)
 
-    def _release_scientific_panel(self) -> None:
+    def _release_held_sizes(self) -> None:
         """Let the layout size things again, after a switch held them fixed."""
         no_maximum = 16777215  # Qt's QWIDGETSIZE_MAX.
         self.scientific_panel.setMinimumHeight(0)
         self.scientific_panel.setMaximumHeight(no_maximum)
         self.value_label.setMinimumHeight(56)
         self.value_label.setMaximumHeight(no_maximum)
+
+    # --- Converting ---------------------------------------------------------
+
+    def _restore_conversion(self) -> None:
+        """Bring back the last category, and the units used in each one."""
+        panel = self.convert_panel
+        try:
+            saved = json.loads(str(self.settings.value("convertPairs", "{}")))
+        except ValueError:
+            saved = {}
+        if isinstance(saved, dict):
+            for key, pair in saved.items():
+                if isinstance(pair, list) and len(pair) == 2:
+                    panel.pairs[str(key)] = (str(pair[0]), str(pair[1]))
+        saved_category = self.settings.value("convertCategory", panel.category.key)
+        panel.set_category(saved_category, notify=False, remember=False)
+        if panel.category.key != saved_category:
+            # Unknown category: still pick up the saved units for this one.
+            panel.set_category(panel.category.key, notify=False, remember=False)
+
+    def _conversion_changed(self) -> None:
+        panel = self.convert_panel
+        panel.pairs[panel.category.key] = (panel.source.key, panel.target.key)
+        self.settings.setValue("convertCategory", panel.category.key)
+        self.settings.setValue("convertPairs", json.dumps(panel.pairs))
+        self._refresh()
+
+    def _in_convert_mode(self, action) -> None:
+        """Run a Convert menu command, switching to Convert mode first."""
+        if self._view_mode != VIEW_CONVERT:
+            self.set_view_mode(VIEW_CONVERT, animate=False)
+        action()
+
+    def _log_conversion(self) -> None:
+        """Add the conversion on screen to the history, once."""
+        panel = self.convert_panel
+        panel.set_value(self.engine.live_value())
+        if panel.value is None or panel.result is None:
+            return
+        shown = units.round_for_display(panel.result)
+        expression = f"{format_number(panel.value)} {panel.source.symbol} ="
+        result = f"{format_number(shown)} {panel.target.symbol}"
+        latest = self.history.entries[0] if self.history.entries else None
+        if (
+            latest is not None
+            and latest.kind == KIND_CONVERSION
+            and (latest.expression, latest.result) == (expression, result)
+        ):
+            return  # Pressing "=" again on the same conversion.
+        self.history.add(expression, result, str(panel.result), kind=KIND_CONVERSION)
+        self.history_panel.forget_undo()
+        self.history_panel.refresh()
+        self.announce(f"{panel.source_text()} is {panel.result_text()}")
+
+    def copy_converted_value(self) -> None:
+        """Copy the converted number, without its unit or digit grouping."""
+        result = self.convert_panel.result
+        if self._view_mode != VIEW_CONVERT or result is None:
+            return
+        text = plain_number(units.round_for_display(result))
+        QGuiApplication.clipboard().setText(
+            text.replace(".", self.number_format.decimal)
+        )
+        self._show_feedback("Copied")
+
+    def use_converted_value(self) -> None:
+        """Take the converted value back to the calculator as a new number."""
+        result = self.convert_panel.result
+        if self._view_mode != VIEW_CONVERT or result is None:
+            return
+        before = self.engine.snapshot()
+        self.engine.all_clear()
+        self.engine.load_value(str(result))
+        self._remember(before)
+        self.set_view_mode(self._calculator_mode)
+        self._clear_messages(refresh=False)
+        self._refresh()
 
     def _sync_view_controls(self) -> None:
         self.mode_switch.set_index(VIEW_MODES.index(self._view_mode))
@@ -667,6 +817,11 @@ class MainWindow(QMainWindow):
         try:
             self.engine.press(key)
             completed = self.engine.take_completed()
+            if self._view_mode == VIEW_CONVERT and not self._compact:
+                # Here "=" records the conversion, not the sum behind it.
+                completed = None
+                if key == "=" and self.engine.error is None:
+                    self._log_conversion()
             if completed is not None:
                 entry = self.history.add(
                     completed.expression, completed.result, completed.value
@@ -821,6 +976,8 @@ class MainWindow(QMainWindow):
         self.memory_indicator.setToolTip(f"Memory: {memory}")
         self.buttons["MC"].setEnabled(engine.has_memory)
         self.buttons["MR"].setEnabled(engine.has_memory)
+        if self._view_mode == VIEW_CONVERT:
+            self.convert_panel.set_value(engine.live_value())
         if engine.memory != self._saved_memory:
             # Kept between launches, so saved as soon as it changes.
             self._saved_memory = engine.memory
@@ -864,6 +1021,9 @@ class MainWindow(QMainWindow):
             text, self.number_format
         )
         panel.refresh()
+        self.convert_panel.format_value = lambda value: self._localized(
+            format_number(value, self.engine.decimal_places)
+        )
         self.buttons["."].set_label(self.number_format.decimal)
         self._refresh()
 
@@ -931,34 +1091,23 @@ class MainWindow(QMainWindow):
         if on == self._compact:
             return
         self._compact = on
-        if self._mode_animation is not None:
-            self._mode_animation.stop()
-            self._mode_animation = None
-            self._release_scientific_panel()
-        rows = self.scientific_panel
+        self._finish_mode_animation()
         if on:
             self._normal_state = (
                 self.saveGeometry(),
                 self.history_panel.isVisibleTo(self),
-                self._view_mode == VIEW_SCIENTIFIC,
             )
             self.toolbar_widget.setVisible(False)
             self.history_panel.setVisible(False)
-            rows.setVisible(False)
-            self._share_height_with_rows(False)
+            self._show_mode_panels()
             self.centralWidget().layout().activate()
             self.layout().activate()
             self.resize(COMPACT_SIZE)
         else:
-            geometry, history_open, scientific = self._normal_state or (
-                None,
-                False,
-                False,
-            )
+            geometry, history_open = self._normal_state or (None, False)
             self.toolbar_widget.setVisible(True)
             self.history_panel.setVisible(history_open)
-            rows.setVisible(scientific)
-            self._share_height_with_rows(scientific)
+            self._show_mode_panels()
             self._normal_state = None
             self.centralWidget().layout().activate()
             self.layout().activate()
@@ -1142,6 +1291,40 @@ class MainWindow(QMainWindow):
             }}
             #historyTitle {{ color: {theme.text}; background: transparent; }}
             #historyEmpty {{ color: {theme.muted}; background: transparent; }}
+            #convertCategory, #convertUnit, #convertSwap, #convertAction {{
+                color: {theme.text};
+                background: {theme.row_hover};
+                border: none;
+                border-radius: 8px;
+                padding: 0 10px;
+            }}
+            #convertCategory, #convertUnit {{ text-align: left; }}
+            #convertCategory {{ color: {theme.accent}; background: {theme.accent_soft}; }}
+            #convertCategory:hover, #convertUnit:hover, #convertSwap:hover,
+            #convertAction:hover {{ background: {theme.divider}; }}
+            #convertAction:disabled {{ color: {theme.muted}; }}
+            #convertNote {{ color: {theme.muted}; background: transparent; }}
+            #convertLink {{
+                color: {theme.accent}; background: transparent; border: none;
+            }}
+            #unitPicker {{
+                background: {theme.panel};
+                border: 1px solid {theme.divider};
+                border-radius: 10px;
+            }}
+            #unitSearch {{
+                color: {theme.text};
+                background: {theme.row_hover};
+                border: 1px solid transparent;
+                border-radius: 8px;
+                padding: 4px 8px;
+            }}
+            #unitSearch:focus {{ border-color: {theme.accent}; }}
+            #unitList {{ color: {theme.text}; background: transparent; outline: none; }}
+            #unitList::item {{ padding: 5px 8px; border-radius: 6px; }}
+            #unitList::item:selected {{
+                color: {theme.text}; background: {theme.accent_soft};
+            }}
             #historyUndoLabel {{ color: {theme.muted}; background: transparent; }}
             #historyUndo {{
                 color: {theme.accent}; background: transparent; border: none;
@@ -1188,6 +1371,7 @@ class MainWindow(QMainWindow):
         for button in self.buttons.values():
             button.apply_theme(theme)
         self.mode_switch.apply_theme(theme)
+        self.convert_panel.apply_theme(theme)
         self.theme_button.apply_theme(theme)
         self.history_button.apply_theme(theme)
         self.history_panel.apply_theme(theme)
@@ -1204,7 +1388,7 @@ class MainWindow(QMainWindow):
     def _save_settings(self) -> None:
         if self._compact and self._normal_state is not None:
             # Save what compact mode put away, so leaving it later restores it.
-            geometry, history_open, _scientific = self._normal_state
+            geometry, history_open = self._normal_state
         else:
             geometry = self.saveGeometry()
             history_open = self.history_panel.isVisibleTo(self)

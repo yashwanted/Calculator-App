@@ -796,6 +796,28 @@ class Calculator:
     def memory_display(self) -> str:
         return format_number(self.memory) if self.memory is not None else ""
 
+    def live_value(self) -> Optional[Decimal]:
+        """The value of the whole expression so far, as "=" would give it,
+        without changing anything. None during an error, or if what has been
+        typed can't be worked out yet."""
+        if self._error is not None:
+            return None
+        if self._after_result:
+            return self._shown
+        tokens = list(self._tokens)
+        if self._entry is not None:
+            tokens.append(_num(Decimal(self._entry)))
+        # Leave off an unfinished tail, such as "2 ×" or "2 × (".
+        while tokens and tokens[-1].kind in (LP, OP, *_PREFIX_KINDS):
+            tokens.pop()
+        if not tokens:
+            return self.current_value
+        tokens.extend([TOKEN_RP] * self._count_unclosed(tokens))
+        try:
+            return self._evaluate(tokens)
+        except CalcError:
+            return None
+
     def take_completed(self) -> Optional[Calculation]:
         """Return the calculation finished by the last "=", at most once."""
         completed, self._completed = self._completed, None

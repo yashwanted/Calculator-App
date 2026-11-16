@@ -279,6 +279,7 @@ def test_mode_switch_is_named(window):
     assert [spoken(segment) for segment in window.mode_switch.segments] == [
         "Standard",
         "Scientific",
+        "Convert",
     ]
 
 
