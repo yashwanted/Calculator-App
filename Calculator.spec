@@ -31,6 +31,9 @@ UNUSED_QT_MODULES = [
     """.split()
 ]
 
+# ``ssl`` is deliberately not here: currency rates and the update check use
+# HTTPS. Their root certificates come from ``certifi``, which PyInstaller's own
+# hook bundles.
 UNUSED_PYTHON_MODULES = [
     "asyncio",
     "doctest",
@@ -45,7 +48,6 @@ UNUSED_PYTHON_MODULES = [
     "pytest",
     "setuptools",
     "sqlite3",
-    "ssl",
     "test",
     "tkinter",
     "unittest",

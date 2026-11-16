@@ -252,7 +252,8 @@ def test_changing_category_and_units(converting):
     panel = converting.convert_panel
     QTest.keyClicks(converting, "100")
     actions = {action.text(): action for action in panel.category_menu().actions()}
-    assert list(actions) == [category.name for category in units.CATEGORIES]
+    names = [category.name for category in units.CATEGORIES]
+    assert list(actions) == [*names, "Currency"]
     assert actions["Length"].isChecked()
     actions["Temperature"].trigger()
     assert panel.category.key == "temperature" and shown(converting) == "= 212 °F"

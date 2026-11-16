@@ -365,6 +365,14 @@ def test_settings_window_follows_changes_made_elsewhere(window):
     assert dialog.appearance.currentData() == window.theme_mode == "light"
     window.always_on_top_action.trigger()
     assert dialog.always_on_top.isChecked()
+    window.set_number_format("plain")
+    assert dialog.number_format.currentData() == "plain"
+    window.set_decimal_places(3)
+    assert dialog.decimal_places.currentData() == 3
+    window.set_auto_updates(False)
+    assert not dialog.check_updates.isChecked()
+    window.set_auto_rates(False)
+    assert not dialog.download_rates.isChecked()
 
 
 def test_reset_all_settings_keeps_history_and_memory(window):

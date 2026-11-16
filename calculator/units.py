@@ -47,6 +47,9 @@ class Unit:
     offset: Decimal = Decimal(0)  # Added before multiplying: temperatures.
     inverse: bool = False  # Base = factor ÷ value: litres per 100 km.
     aliases: tuple[str, ...] = ()  # Other words the search should find it by.
+    # Decimal places to show, where a unit has a convention: money. None
+    # shows as many significant digits as any other converted value.
+    places: Optional[int] = None
 
     @property
     def label(self) -> str:

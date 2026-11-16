@@ -1,9 +1,13 @@
 """Checks that a built app really works, run by build_app.sh after each build.
 
 ``Calculator --self-test result.json`` starts the real UI from inside the
-bundle, types a calculation with real key events, and checks saving and
-restoring. It uses a temporary folder, so your own history and settings are
-never read or changed. The window is on screen only for a moment.
+bundle, types a calculation with real key events, tries each mode, and checks
+saving and restoring. It uses a temporary folder, so your own history and
+settings are never read or changed. The window is on screen only for a moment.
+
+It also makes one real HTTPS request, to prove that the bundled certificates
+work. Being offline is not a failure, since that says nothing about the build;
+a certificate that can't be verified is.
 """
 
 from __future__ import annotations
@@ -22,9 +26,15 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QAction, QKeyEvent
 
-from . import __version__
+from . import __version__, net, updates
 from .history import HistoryStore, default_history_path
-from .ui import MainWindow, create_application
+from .ui import (
+    VIEW_CONVERT,
+    VIEW_SCIENTIFIC,
+    VIEW_STANDARD,
+    MainWindow,
+    create_application,
+)
 
 _KEYS = {
     "2": Qt.Key.Key_2,
@@ -85,6 +95,8 @@ def _check_saved_state(app, folder: Path) -> list[str]:
     box, _github = window.about_box()
     if __version__ not in box.informativeText():
         problems.append("the About window doesn't show the version")
+    problems += _check_modes(app, window)
+    problems += _check_settings(app, window)
     window._set_history_open(True)
     _wait(app, 50)
     window.close()
@@ -92,14 +104,80 @@ def _check_saved_state(app, folder: Path) -> list[str]:
     restored = MainWindow(settings, HistoryStore(history_path))
     _show_quietly(restored)
     _wait(app, 100)
-    if [entry.result for entry in restored.history.entries] != ["14"]:
-        problems.append("history was not restored")
+    results = [entry.result for entry in restored.history.entries]
+    if results != ["8.04672 km", "0.5", "14"]:
+        problems.append(f"history was not restored: {results}")
     if not restored.history_panel.isVisible():
         problems.append("history panel state was not restored")
     if restored._theme_mode != "dark":
         problems.append("theme was not restored")
+    if restored.number_format.key != "dot-comma" or restored.engine.decimal_places != 2:
+        problems.append("number settings were not restored")
+    if restored.value_label.text() != "0,00":
+        problems.append(f"number format not applied: {restored.value_label.text()!r}")
+    if restored._view_mode != VIEW_STANDARD:
+        problems.append("mode was not restored")
     restored.close()
     return problems
+
+
+def _check_modes(app, window: MainWindow) -> list[str]:
+    """Try Scientific and Convert mode with a known answer each."""
+    problems: list[str] = []
+    window.set_view_mode(VIEW_SCIENTIFIC, animate=False)
+    _wait(app, 50)
+    for key in ("AC", "3", "0", "sin", "="):
+        window.press(key)
+    if window.value_label.text() != "0.5" or not window.scientific_panel.isVisible():
+        problems.append(f"sin(30) displayed {window.value_label.text()!r}")
+
+    window.set_view_mode(VIEW_CONVERT, animate=False)
+    _wait(app, 50)
+    panel = window.convert_panel
+    panel.set_category("length")
+    panel.set_units("mi", "km")
+    for key in ("AC", "5", "="):
+        window.press(key)
+    if panel.result_label.text() != "= 8.04672 km" or not panel.isVisible():
+        problems.append(f"5 mi converted to {panel.result_label.text()!r}")
+    if window.grab().isNull():
+        problems.append("could not render Convert mode")
+
+    window.set_view_mode(VIEW_STANDARD, animate=False)
+    _wait(app, 50)
+    window.press("AC")
+    return problems
+
+
+def _check_settings(app, window: MainWindow) -> list[str]:
+    """Open the Settings window and change the number format through it."""
+    problems: list[str] = []
+    window.show_settings()
+    dialog = window._settings_window
+    _wait(app, 50)
+    if dialog is None or dialog.grab().isNull():
+        return ["could not show the Settings window"]
+    window.set_number_format("dot-comma")
+    window.set_decimal_places(2)
+    if dialog.number_format.currentData() != "dot-comma":
+        problems.append("the Settings window didn't follow a change")
+    dialog.close()
+    return problems
+
+
+def _check_https() -> tuple[str, list[str]]:
+    """One real request, to prove HTTPS and the bundled certificates work.
+
+    Returns what happened, and any problems. Only a failure to verify the
+    server counts as a problem.
+    """
+    try:
+        updates.latest_release()
+    except net.CertificateError as error:
+        return "certificate error", [f"HTTPS certificates don't work: {error}"]
+    except net.NetworkError as error:
+        return f"offline or unavailable ({error})", []
+    return "ok", []
 
 
 def run_self_test(output_path: str) -> int:
@@ -124,6 +202,8 @@ def run_self_test(output_path: str) -> int:
                     problems.append(f"{key} is inside the app bundle")
         with tempfile.TemporaryDirectory() as folder:
             problems += _check_saved_state(app, Path(folder))
+        report["https"], https_problems = _check_https()
+        problems += https_problems
         problems += [f"Qt: {message}" for message in qt_messages]
     except Exception as error:  # The report must be written whatever goes wrong.
         problems.append(f"{type(error).__name__}: {error}")

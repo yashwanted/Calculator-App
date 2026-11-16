@@ -60,7 +60,6 @@ def test_help_menu_items(window):
     "title, url",
     [
         ("Calculator on GitHub", ui.PROJECT_URL),
-        ("Check for Updates…", ui.LATEST_RELEASE_URL),
     ],
 )
 def test_help_links_open_the_right_page(window, monkeypatch, title, url):

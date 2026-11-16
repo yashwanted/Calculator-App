@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
@@ -17,12 +19,14 @@ from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
     QEvent,
+    QObject,
     QSettings,
     QSize,
     Qt,
     QTimer,
     QUrl,
     QVariantAnimation,
+    Signal,
 )
 from PySide6.QtGui import (
     QAccessible,
@@ -60,8 +64,9 @@ from .engine import (
     plain_number,
 )
 from . import history as history_module
-from . import numfmt, units
+from . import numfmt, rates, units, updates
 from .convert_panel import CONVERT_PANEL_HEIGHT, ConvertPanel
+from .update_banner import UpdateBanner
 from .history import KIND_CALCULATION, KIND_CONVERSION, HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
@@ -120,6 +125,43 @@ PROJECT_URL = "https://github.com/yashwanted/Calculator-App"
 LATEST_RELEASE_URL = f"{PROJECT_URL}/releases/latest"
 
 
+# --- Background work --------------------------------------------------------
+
+
+class _BackgroundTask(QObject):
+    """Runs a function on another thread and hands back its result here.
+
+    Used for the two network requests, so that a slow or missing connection
+    can never freeze the window.
+    """
+
+    finished = Signal(object, object)  # (result, error); one of them is None.
+
+    def __init__(self, parent: QObject, work, on_done):
+        super().__init__(parent)
+        self._work = work
+        self._on_done = on_done
+        # Queued, so that ``_deliver`` runs on the window's thread.
+        self.finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            outcome = (self._work(), None)
+        except Exception as error:  # Reported to the caller, never raised here.
+            outcome = (None, error)
+        try:
+            self.finished.emit(*outcome)
+        except RuntimeError:
+            pass  # The window closed while this was running.
+
+    def _deliver(self, result: object, error: object) -> None:
+        self.deleteLater()
+        self._on_done(result, error)
+
+
 # --- Main window ------------------------------------------------------------
 
 
@@ -128,7 +170,12 @@ class MainWindow(QMainWindow):
         self,
         settings: Optional[QSettings] = None,
         history: Optional[HistoryStore] = None,
+        online: bool = False,
     ):
+        """``online`` allows the automatic network requests (currency rates and
+        the update check) that Settings also controls. It is off by default so
+        that tests, and anything else creating a window, never use the network
+        unasked; ``run`` turns it on."""
         super().__init__()
         self.setWindowTitle("Calculator")
         self.setObjectName("mainWindow")
@@ -136,6 +183,17 @@ class MainWindow(QMainWindow):
         self.engine = Calculator()
         self.settings = settings if settings is not None else QSettings()
         self.history = history if history is not None else HistoryStore()
+        self.online = online
+        # Exchange rates are cached beside the history file.
+        self.rates_store = rates.RatesStore(self.history.path.parent / "rates.json")
+        # Replaceable in tests: how the network is reached, and how work is
+        # moved off the window's thread.
+        self.fetch_rates = rates.download
+        self.fetch_release = updates.latest_release
+        self.run_in_background = self._run_on_thread
+        self._rates_busy = False
+        self._update_busy = False
+        self._pending_release: Optional[updates.Release] = None
         self.theme = DARK_THEME
         self.buttons: dict[str, CalcButton] = {}
         self._applying_mode = False
@@ -197,7 +255,9 @@ class MainWindow(QMainWindow):
         calculator_mode = str(self.settings.value("calculatorMode", self._view_mode))
         if calculator_mode in (VIEW_STANDARD, VIEW_SCIENTIFIC):
             self._calculator_mode = calculator_mode
+        self._apply_rates(refresh=False)
         self._restore_conversion()
+        self._sync_currency_note()
         self._show_mode_panels()
         self._sync_view_controls()
         self._sync_scientific_keys()
@@ -209,6 +269,9 @@ class MainWindow(QMainWindow):
         if self.settings.value("compact", False, type=bool):
             self.set_compact(True)
         self._refresh()
+        if self.online:
+            # After the window is up: neither request may delay start-up.
+            QTimer.singleShot(0, self._start_automatic_requests)
 
     def _read_saved_memory(self) -> Optional[Decimal]:
         text = str(self.settings.value("memory", ""))
@@ -237,6 +300,12 @@ class MainWindow(QMainWindow):
         pane.setSpacing(4)
         self.toolbar_widget = self._build_toolbar()
         pane.addWidget(self.toolbar_widget)
+        self.update_banner = UpdateBanner()
+        self.update_banner.download_requested.connect(self._download_update)
+        self.update_banner.skip_requested.connect(self._skip_update)
+        self.update_banner.dismissed.connect(self._hide_update_banner)
+        self.update_banner.setVisible(False)
+        pane.addWidget(self.update_banner)
 
         self.expression_label = FitLabel(
             max_pixels=17, min_pixels=11, weight=QFont.Weight.Normal
@@ -254,6 +323,9 @@ class MainWindow(QMainWindow):
         self.convert_panel.selection_changed.connect(self._conversion_changed)
         self.convert_panel.use_requested.connect(self.use_converted_value)
         self.convert_panel.copy_requested.connect(self.copy_converted_value)
+        self.convert_panel.refresh_requested.connect(
+            lambda: self.refresh_rates(manual=True)
+        )
         self.convert_panel.setVisible(False)
         pane.addWidget(self.convert_panel)
         pane.addSpacing(8)
@@ -500,7 +572,7 @@ class MainWindow(QMainWindow):
         github_action.triggered.connect(lambda: open_url(PROJECT_URL))
         help_menu.addAction(github_action)
         updates_action = QAction("Check for Updates…", self)
-        updates_action.triggered.connect(lambda: open_url(LATEST_RELEASE_URL))
+        updates_action.triggered.connect(lambda: self.check_for_updates(manual=True))
         help_menu.addAction(updates_action)
 
     # --- Help ---------------------------------------------------------------
@@ -608,8 +680,8 @@ class MainWindow(QMainWindow):
             return
         rows = panel is self.scientific_panel
         if not rows:
-            # The convert panel has one fixed height.
-            height, gap = CONVERT_PANEL_HEIGHT, self._pane.spacing()
+            # The convert panel and update notice each have one fixed height.
+            height, gap = panel.full_height, self._pane.spacing()
         elif show:
             # The rows get 8 of the keypad's 28 shares of height.
             keypad_height = self._keypad.geometry().height()
@@ -648,7 +720,7 @@ class MainWindow(QMainWindow):
                 self._keys.setSpacing(ROWS_GAP)
                 self._share_height_with_rows(show)
             else:
-                panel.setFixedHeight(CONVERT_PANEL_HEIGHT)
+                panel.setFixedHeight(panel.full_height)
             self._release_held_sizes()
             if can_resize:
                 # Both layouts must recalculate, or the old minimum still holds.
@@ -712,7 +784,126 @@ class MainWindow(QMainWindow):
         panel.pairs[panel.category.key] = (panel.source.key, panel.target.key)
         self.settings.setValue("convertCategory", panel.category.key)
         self.settings.setValue("convertPairs", json.dumps(panel.pairs))
+        self._sync_currency_note()
+        if panel.category.key == rates.CATEGORY_KEY:
+            self._refresh_rates_if_due()
         self._refresh()
+
+    # --- Currency rates -----------------------------------------------------
+
+    def _run_on_thread(self, work, on_done) -> None:
+        _BackgroundTask(self, work, on_done).start()
+
+    def _start_automatic_requests(self) -> None:
+        self._refresh_rates_if_due()
+        last_check = self.settings.value("lastUpdateCheck", 0.0, type=float)
+        due = not 0 <= time.time() - last_check < updates.CHECK_INTERVAL_SECONDS
+        if self.auto_updates and due:
+            self.check_for_updates()
+
+    def _refresh_rates_if_due(self) -> None:
+        """Download rates if allowed, and none were fetched in the last day."""
+        if self.online and self.auto_rates and rates.needs_refresh(self.rates_store.rates):
+            self.refresh_rates()
+
+    def _apply_rates(self, refresh: bool = True) -> None:
+        """Give the Convert view the Currency category for the current rates."""
+        current = self.rates_store.rates
+        panel = self.convert_panel
+        if current is None:
+            panel.unavailable[rates.CATEGORY_KEY] = "No exchange rates yet"
+        else:
+            panel.unavailable.pop(rates.CATEGORY_KEY, None)
+        panel.set_categories([*units.CATEGORIES, rates.category(current)])
+        if refresh:
+            self._sync_currency_note()
+            self._refresh()
+
+    def _sync_currency_note(self) -> None:
+        """Under a currency conversion, say where and when its rates are from."""
+        panel = self.convert_panel
+        if panel.category.key != rates.CATEGORY_KEY:
+            panel.set_note(None)
+        elif self._rates_busy:
+            panel.set_note("Downloading exchange rates…")
+        else:
+            panel.set_note(rates.describe(self.rates_store.rates), can_refresh=True)
+
+    def refresh_rates(self, manual: bool = False) -> None:
+        """Download the latest rates in the background.
+
+        Automatic downloads fail silently: the last rates keep working, with
+        their date shown. A refresh the user asked for reports how it went.
+        """
+        if self._rates_busy:
+            return
+        self._rates_busy = True
+        self._sync_currency_note()
+
+        def done(result: object, error: object) -> None:
+            self._rates_busy = False
+            if error is None and isinstance(result, rates.Rates):
+                self.rates_store.save(result)
+                self._apply_rates()
+                if manual:
+                    self._show_feedback("Exchange rates updated")
+            else:
+                logger.info("Could not download exchange rates: %s", error)
+                self._sync_currency_note()
+                if manual:
+                    self._show_feedback("Couldn't download rates")
+
+        self.run_in_background(lambda: self.fetch_rates(), done)
+
+    # --- Updates ------------------------------------------------------------
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        """Ask GitHub for the latest version, in the background.
+
+        The automatic check says nothing unless there is a newer version that
+        hasn't been skipped. Help > Check for Updates always reports back.
+        """
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self.settings.setValue("lastUpdateCheck", time.time())
+        if manual:
+            self._show_feedback("Checking for updates…")
+
+        def done(result: object, error: object) -> None:
+            self._update_busy = False
+            if error is not None or not isinstance(result, updates.Release):
+                logger.info("Could not check for updates: %s", error)
+                if manual:
+                    self._show_feedback("Couldn't check for updates")
+                return
+            skipped = str(self.settings.value("skippedVersion", ""))
+            if not updates.is_newer(result.version, __version__):
+                if manual:
+                    self._show_feedback("You have the latest version")
+            elif manual or result.version != skipped:
+                self._offer_update(result)
+
+        self.run_in_background(lambda: self.fetch_release(), done)
+
+    def _offer_update(self, release: updates.Release) -> None:
+        self._pending_release = release
+        self.update_banner.set_release(release)
+        self.announce(f"Calculator version {release.version} is available")
+        if not self._compact:
+            self._slide_panel(self.update_banner, True, animate=True)
+
+    def _hide_update_banner(self) -> None:
+        self._pending_release = None
+        self._slide_panel(self.update_banner, False, animate=True)
+
+    def _download_update(self, release: updates.Release) -> None:
+        open_url(release.url)
+        self._hide_update_banner()
+
+    def _skip_update(self, release: updates.Release) -> None:
+        self.settings.setValue("skippedVersion", release.version)
+        self._hide_update_banner()
 
     def _in_convert_mode(self, action) -> None:
         """Run a Convert menu command, switching to Convert mode first."""
@@ -726,9 +917,9 @@ class MainWindow(QMainWindow):
         panel.set_value(self.engine.live_value())
         if panel.value is None or panel.result is None:
             return
-        shown = units.round_for_display(panel.result)
+        places = panel.target.places
         expression = f"{format_number(panel.value)} {panel.source.symbol} ="
-        result = f"{format_number(shown)} {panel.target.symbol}"
+        result = f"{format_number(panel.shown_result(), places)} {panel.target.symbol}"
         latest = self.history.entries[0] if self.history.entries else None
         if (
             latest is not None
@@ -746,7 +937,8 @@ class MainWindow(QMainWindow):
         result = self.convert_panel.result
         if self._view_mode != VIEW_CONVERT or result is None:
             return
-        text = plain_number(units.round_for_display(result))
+        panel = self.convert_panel
+        text = format_number(panel.shown_result(), panel.target.places).replace(",", "")
         QGuiApplication.clipboard().setText(
             text.replace(".", self.number_format.decimal)
         )
@@ -1011,6 +1203,13 @@ class MainWindow(QMainWindow):
             return text.replace(".", self.number_format.decimal)
         return self._localized(entry.result)
 
+    def _format_converted(self, value: Decimal, places: Optional[int]) -> str:
+        """A converted value: its unit's own decimal places if it has them
+        (money), otherwise the Decimal places setting."""
+        if places is None:
+            places = self.engine.decimal_places
+        return self._localized(format_number(value, places))
+
     def _apply_number_format(self) -> None:
         """Bring everything showing numbers in line with the settings."""
         panel = self.history_panel
@@ -1021,9 +1220,7 @@ class MainWindow(QMainWindow):
             text, self.number_format
         )
         panel.refresh()
-        self.convert_panel.format_value = lambda value: self._localized(
-            format_number(value, self.engine.decimal_places)
-        )
+        self.convert_panel.format_value = self._format_converted
         self.buttons["."].set_label(self.number_format.decimal)
         self._refresh()
 
@@ -1031,6 +1228,7 @@ class MainWindow(QMainWindow):
         self.number_format = numfmt.format_for(key)
         self.settings.setValue("numberFormat", self.number_format.key)
         self._apply_number_format()
+        self._sync_settings_window()
 
     def set_decimal_places(self, places: Optional[int]) -> None:
         """Fix the decimal places shown for results; None is automatic."""
@@ -1038,6 +1236,7 @@ class MainWindow(QMainWindow):
         self.engine.decimal_places = places if valid else None
         self.settings.setValue("decimalPlaces", places if valid else -1)
         self._apply_number_format()
+        self._sync_settings_window()
 
     # --- Settings -----------------------------------------------------------
 
@@ -1066,10 +1265,13 @@ class MainWindow(QMainWindow):
     def set_auto_updates(self, on: bool) -> None:
         self.auto_updates = bool(on)
         self.settings.setValue("checkUpdates", self.auto_updates)
+        self._sync_settings_window()
 
     def set_auto_rates(self, on: bool) -> None:
         self.auto_rates = bool(on)
         self.settings.setValue("downloadRates", self.auto_rates)
+        self._refresh_rates_if_due()
+        self._sync_settings_window()
 
     def reset_settings(self) -> None:
         """Back to how the app first starts. History and memory are kept."""
@@ -1098,6 +1300,7 @@ class MainWindow(QMainWindow):
                 self.history_panel.isVisibleTo(self),
             )
             self.toolbar_widget.setVisible(False)
+            self.update_banner.setVisible(False)
             self.history_panel.setVisible(False)
             self._show_mode_panels()
             self.centralWidget().layout().activate()
@@ -1109,10 +1312,14 @@ class MainWindow(QMainWindow):
             self.history_panel.setVisible(history_open)
             self._show_mode_panels()
             self._normal_state = None
+            # A notice that arrived while compact appears once back to normal.
+            show_notice = self._pending_release is not None
             self.centralWidget().layout().activate()
             self.layout().activate()
             if geometry is not None:
                 self.restoreGeometry(geometry)
+            if show_notice:
+                self._slide_panel(self.update_banner, True, animate=False)
         self._sync_history_controls()
         self.settings.setValue("compact", on)
 
@@ -1325,6 +1532,19 @@ class MainWindow(QMainWindow):
             #unitList::item:selected {{
                 color: {theme.text}; background: {theme.accent_soft};
             }}
+            #updateBanner {{ background: {theme.accent_soft}; border-radius: 8px; }}
+            #updateText {{ color: {theme.text}; background: transparent; }}
+            #updateAction {{
+                color: {theme.equals.text};
+                background: {theme.equals.background};
+                border: none;
+                border-radius: 6px;
+                padding: 0 10px;
+            }}
+            #updateLink {{
+                color: {theme.accent}; background: transparent; border: none;
+                padding: 0 6px;
+            }}
             #historyUndoLabel {{ color: {theme.muted}; background: transparent; }}
             #historyUndo {{
                 color: {theme.accent}; background: transparent; border: none;
@@ -1471,6 +1691,6 @@ def create_application(arguments: list[str]) -> QApplication:
 def run() -> int:
     """Create the application and run it until the window closes."""
     app = create_application(sys.argv)
-    window = MainWindow()
+    window = MainWindow(online=True)
     window.show()
     return app.exec()

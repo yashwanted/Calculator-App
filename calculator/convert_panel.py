@@ -129,6 +129,8 @@ class ConvertPanel(QWidget):
     copy_requested = Signal()  # "Copy" was pressed.
     refresh_requested = Signal()  # Refresh the currency rates.
 
+    full_height = CONVERT_PANEL_HEIGHT
+
     def __init__(self):
         super().__init__()
         self.setFixedHeight(CONVERT_PANEL_HEIGHT)
@@ -141,9 +143,13 @@ class ConvertPanel(QWidget):
         self.pairs: dict[str, tuple[str, str]] = {}
         self.value: Optional[Decimal] = None
         self.result: Optional[Decimal] = None
-        # Set by the window, to show numbers in the chosen format.
-        self.format_value: Callable[[Decimal], str] = format_number
+        # Set by the window, to show numbers in the chosen format. The second
+        # argument fixes the decimal places, for units that have a convention.
+        self.format_value: Callable[[Decimal, Optional[int]], str] = format_number
         self._note_override: Optional[str] = None
+        # Categories that can't be converted right now, and why: currency
+        # before any exchange rates have been downloaded.
+        self.unavailable: dict[str, str] = {}
 
         self.category_button = self._button("convertCategory", "Category")
         self.category_button.clicked.connect(self.choose_category)
@@ -324,14 +330,22 @@ class ConvertPanel(QWidget):
         """The value being converted with its unit: ``5 mi``."""
         if self.value is None:
             return ""
-        return f"{self.format_value(self.value)} {self.source.symbol}"
+        return f"{self.format_value(self.value, None)} {self.source.symbol}"
+
+    def shown_result(self) -> Optional[Decimal]:
+        """The converted value as rounded for display."""
+        if self.result is None:
+            return None
+        if self.target.places is not None:
+            return self.result  # Rounded by its fixed decimal places instead.
+        return units.round_for_display(self.result)
 
     def result_text(self) -> str:
         """The converted value with its unit: ``8.04672 km``."""
-        if self.result is None:
+        shown = self.shown_result()
+        if shown is None:
             return ""
-        shown = units.round_for_display(self.result)
-        return f"{self.format_value(shown)} {self.target.symbol}"
+        return f"{self.format_value(shown, self.target.places)} {self.target.symbol}"
 
     def _sync(self) -> None:
         self.category_button.setText(f"{self.category.name}  ▾")
@@ -350,8 +364,8 @@ class ConvertPanel(QWidget):
 
     def _update_result(self) -> None:
         self.result = None
-        problem = ""
-        if self.value is not None:
+        problem = self.unavailable.get(self.category.key, "")
+        if self.value is not None and not problem:
             try:
                 self.result = units.convert(self.value, self.source, self.target)
             except ConversionError:
