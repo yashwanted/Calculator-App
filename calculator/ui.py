@@ -596,9 +596,20 @@ class MainWindow(QMainWindow):
 
     def shortcuts_box(self) -> QMessageBox:
         """The Keyboard Shortcuts window, not yet shown."""
+        # Two columns side by side, so the list fits on a small screen.
+        half = (len(KEYBOARD_SHORTCUTS) + 1) // 2
+
+        def cells(index: int) -> str:
+            if index >= len(KEYBOARD_SHORTCUTS):
+                return "<td></td><td></td>"
+            action, keys = KEYBOARD_SHORTCUTS[index]
+            return (
+                f"<td>{action}</td>"
+                f"<td style='padding-left:12px; padding-right:28px'><b>{keys}</b></td>"
+            )
+
         rows = "".join(
-            f"<tr><td>{action}</td><td style='padding-left:16px'><b>{keys}</b></td></tr>"
-            for action, keys in KEYBOARD_SHORTCUTS
+            f"<tr>{cells(row)}{cells(row + half)}</tr>" for row in range(half)
         )
         box = QMessageBox(self)
         box.setWindowTitle("Keyboard Shortcuts")

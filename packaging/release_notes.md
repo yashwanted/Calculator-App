@@ -1,26 +1,41 @@
-A polished desktop calculator for macOS, with exact decimal arithmetic, a history
-panel, light and dark themes, and full keyboard support.
+A polished desktop calculator for macOS: standard and scientific modes, unit and
+currency conversion, and a searchable history, with exact decimal arithmetic.
 
-## What's new in 1.0.2
+## What's new in 1.1
 
-- **VoiceOver:** every button has a spoken name, such as "Divide" or "Memory
-  recall", results and errors are read out as they appear, and history rows can
-  be read.
-- **Reduce Motion:** buttons no longer shrink when pressed while it's on.
-- **Increase Contrast:** buttons get outlines and secondary text is darker.
-- **Fixed:** after more than 500 calculations, the history panel kept showing
-  older rows that weren't saved.
-- Keys ignored because a calculation is too long now say "Maximum length
-  reached" instead of doing nothing.
+**Three modes**, from the switch at the top or with Cmd+1, Cmd+2 and Cmd+3:
 
-## What's new in 1.0.1
+- **Scientific:** sin, cos and tan with their inverses, in degrees or radians,
+  plus log, ln, powers, roots, factorial, π and e. The answers you expect are
+  exact: sin(30°) is 0.5, not 0.49999999.
+- **Convert:** 13 kinds of unit, including length, weight, temperature, data and
+  fuel economy. Type a number, or a sum like 12 × 3, and pick the units.
+- **Currency:** daily exchange rates from the European Central Bank. They are
+  saved, so conversion still works offline, and their date is always shown.
 
-- A clearer install window: open the disk image and drag Calculator onto the
-  Applications folder, following the arrow.
-- **About Calculator** in the Calculator menu shows which version you have.
-- A new **Help** menu lists every keyboard shortcut and links to the project
-  page and the latest release.
-- **Window > Minimize** (Cmd+M).
+**A much better history:**
+
+- Search it, and see it grouped by day.
+- Right-click an entry to reuse its result or the whole calculation, copy it,
+  pin it or delete it. Pinned entries stay at the top.
+- Clearing history can be undone.
+- Export it as a spreadsheet or text file from the File menu.
+
+**Everyday improvements:**
+
+- **Undo and Redo** (Cmd+Z, Cmd+Shift+Z) for everything you type.
+- **Settings** (Cmd+,): number format, decimal places, angle unit and more.
+- **Always on Top**, and a **Compact** mode with just the display and keypad.
+- Memory is kept when you quit.
+- The app tells you when a newer version is out. It never installs anything
+  itself.
+
+**Private by design:** Calculator works offline. It uses the internet only to
+fetch exchange rates and check for a new version, at most once a day each, and
+both can be turned off in Settings. Nothing about you or your calculations is
+ever sent.
+
+Your history and settings from 1.0 carry over.
 
 ## Download
 
