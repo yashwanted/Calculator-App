@@ -40,6 +40,21 @@ FRANKFURTER = {
 }
 
 
+class _FakeDate(date):
+    """A date whose today() is the day after FRANKFURTER's rates."""
+
+    @classmethod
+    def today(cls):
+        return cls(2026, 11, 14)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    # The rates are called out of date after a few days, so without this the
+    # window tests would start failing as the real calendar moves on.
+    monkeypatch.setattr(rates, "date", _FakeDate)
+
+
 def fake_rates(day="2026-11-13", fetched=None):
     data = dict(FRANKFURTER, date=day)
     return rates.parse(data, fetched=time.time() if fetched is None else fetched)
