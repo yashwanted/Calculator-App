@@ -719,6 +719,14 @@ class MainWindow(QMainWindow):
             opened = min(gap, offset)
             if rows:
                 self._keys.setSpacing(opened)
+            elif opened < gap:
+                # The layout's gap above this panel can't open part way, so the
+                # panel stays out of the layout, and the window keeps its old
+                # height, until there is room for the whole gap.
+                panel.setVisible(False)
+                offset = opened = 0
+            else:
+                panel.setVisible(True)
             panel.setFixedHeight(offset - opened)
             if can_resize:
                 self.resize(self.width(), base_height + offset)
@@ -739,11 +747,11 @@ class MainWindow(QMainWindow):
                 self.layout().activate()
                 self.resize(self.width(), base_height + target)
 
-        if show:
-            if rows:
-                self._keys.setSpacing(0)
+        if show and rows:
+            self._keys.setSpacing(0)
             panel.setFixedHeight(0)
             panel.setVisible(True)
+        # Other panels are shown by place() once their gap fits.
         if not animate or reduced_motion() or not self.isVisible():
             finish()
             return

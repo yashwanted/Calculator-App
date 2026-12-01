@@ -442,10 +442,10 @@ def test_animated_switches_between_all_modes_end_at_the_right_size(window):
     height, key_height = window.height(), window.buttons["7"].height()
     for mode in (ui.VIEW_CONVERT, ui.VIEW_SCIENTIFIC, ui.VIEW_CONVERT, ui.VIEW_STANDARD):
         window.set_view_mode(mode)
-        for _ in range(3):
-            QTest.qWait(40)
+        # Checked every few milliseconds, so no step of the animation is missed.
+        for _ in range((ui.MODE_ANIMATION_MS + 100) // 4):
+            QTest.qWait(4)
             assert abs(window.buttons["7"].height() - key_height) <= 1, mode
-        QTest.qWait(ui.MODE_ANIMATION_MS + 100)
         assert abs(window.buttons["7"].height() - key_height) <= 1, mode
     assert window.height() == height
 
