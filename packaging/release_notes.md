@@ -1,6 +1,28 @@
 A polished desktop calculator for macOS: standard and scientific modes, unit and
 currency conversion, and a searchable history, with exact decimal arithmetic.
 
+## Fixed in 1.1.1
+
+A careful review of every part of the app turned up these, all now fixed:
+
+- **History is safer.** Unpinning an old entry no longer deletes it. A history
+  file that can't be read is kept aside instead of being overwritten.
+- **No freezes or crashes** from extreme input, such as a root with an
+  enormous degree or a pasted number with a huge exponent.
+- **Right answers, shown clearly:** (−2)² = 4 shows its brackets, 2^−3 works
+  from the keypad, √9 then % is 3%, and numbers like 1e−9 reuse correctly from
+  the history. Decimal places round once, and a pasted 3.14 stays 3.14 with a
+  decimal comma.
+- **The window keeps its size** with the update notice, after compact mode,
+  when closed mid-animation, and after zooming or full screen.
+- **Convert:** saved currencies are kept until rates arrive, values below
+  absolute zero say so, and tiny results aren't shown as 0.00.
+- **History:** Cmd+Z undoes several deletes in turn, search finds × when you
+  type x, and Return uses the only match. Exported spreadsheets show symbols
+  properly and never run anything as a formula.
+- **Smaller things:** greyed-out menu items when they can't act, "Check for
+  Updates" always answers, and a failed check is retried at next launch.
+
 ## What's new in 1.1
 
 **Three modes**, from the switch at the top or with Cmd+1, Cmd+2 and Cmd+3:
