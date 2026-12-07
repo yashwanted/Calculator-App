@@ -65,6 +65,8 @@ MAX_PANEL_WIDTH = 520
 GRIP_WIDTH = 6
 # How long the "Undo" bar stays after clearing or deleting.
 UNDO_BAR_MS = 6000
+# Deletes and clears that Cmd+Z can still take back, newest last.
+MAX_UNDO_STEPS = 20
 # Clearing asks first when it would also remove this many pinned entries.
 CONFIRM_PINNED_COUNT = 3
 
@@ -207,7 +209,8 @@ class HistoryPanel(QFrame):
         super().__init__()
         self.store = store
         self._query = ""
-        self._undo_entries: Optional[list[HistoryEntry]] = None
+        # Each delete or clear that can still be undone: the entries before it.
+        self._undo_steps: list[list[HistoryEntry]] = []
         self._drag_start_width = HISTORY_PANEL_WIDTH
         self.today: Callable[[], date] = date.today  # Replaceable in tests.
         # Set by the window, to show numbers in the chosen format.
@@ -543,6 +546,8 @@ class HistoryPanel(QFrame):
 
     def toggle_pin(self, entry: HistoryEntry) -> HistoryEntry:
         updated = self.store.set_pinned(entry, not entry.pinned)
+        # An earlier delete's undo would put back the old pin too.
+        self.forget_undo()
         self.refresh()
         self.changed.emit()
         return updated
@@ -598,10 +603,11 @@ class HistoryPanel(QFrame):
 
     @property
     def can_undo(self) -> bool:
-        return self._undo_entries is not None
+        return bool(self._undo_steps)
 
     def _offer_undo(self, before: list[HistoryEntry], text: str) -> None:
-        self._undo_entries = before
+        self._undo_steps.append(before)
+        del self._undo_steps[:-MAX_UNDO_STEPS]
         self._undo_label.setText(text)
         self.clear_button.setVisible(False)
         self.undo_bar.setVisible(True)
@@ -615,15 +621,16 @@ class HistoryPanel(QFrame):
 
     def forget_undo(self) -> None:
         """Called once something newer has happened that Undo should act on."""
-        self._undo_entries = None
+        self._undo_steps.clear()
         self._hide_undo_bar()
 
     def undo(self) -> bool:
-        """Put back what the last clear or delete removed."""
-        if self._undo_entries is None:
+        """Put back what the last clear or delete removed. Undoing again puts
+        back the one before it."""
+        if not self._undo_steps:
             return False
-        self.store.replace_all(self._undo_entries)
-        self.forget_undo()
+        self.store.replace_all(self._undo_steps.pop())
+        self._hide_undo_bar()
         self.refresh()
         self.message.emit("History restored")
         self.changed.emit()

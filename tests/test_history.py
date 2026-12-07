@@ -666,3 +666,35 @@ def test_a_failed_v1_backup_does_not_stop_saving(tmp_path):
     path.unlink()  # Moved away while the app was running.
     store.add("2 + 2 =", "4", "4")
     assert len(json.loads(path.read_text(encoding="utf-8"))["entries"]) == 2
+
+
+def test_each_cmd_z_puts_back_one_more_delete(filled):
+    panel = filled.history_panel
+    QTest.keyClicks(filled, "99")
+    run(panel, entry_with(filled, "15"), "Delete")
+    run(panel, entry_with(filled, "20"), "Delete")
+    filled.undo_action.trigger()
+    assert results(panel) == ["0.5", "1,350", "20", "-11"]
+    filled.undo_action.trigger()
+    assert results(panel) == ["0.5", "15", "1,350", "20", "-11"]
+    assert filled.value_label.text() == "99"  # Typing wasn't undone instead.
+
+
+def test_pinning_after_a_delete_is_not_undone_with_it(filled):
+    panel = filled.history_panel
+    run(panel, entry_with(filled, "15"), "Delete")
+    run(panel, entry_with(filled, "20"), "Pin")
+    filled.undo_action.trigger()
+    assert entry_with(filled, "20").pinned
+
+
+def test_using_a_search_result_gives_the_keyboard_back(filled):
+    panel = filled.history_panel
+    filled.activateWindow()
+    filled.find_in_history()
+    QTest.keyClicks(panel.search, "15")
+    panel.use_result.emit(entry_with(filled, "15"))
+    assert QApplication.focusWidget() is filled
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_7)
+    assert filled.value_label.text() == "7"
+    assert panel.search.text() == "15"

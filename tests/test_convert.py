@@ -507,3 +507,26 @@ def test_convert_mode_draws_in_both_themes(converting, mode):
     converting.convert_panel.choose_unit(source=True)
     assert not converting.convert_panel.picker.grab().isNull()
     converting.convert_panel.picker.hide()
+
+
+def test_convert_menu_commands_leave_compact_mode(converting):
+    converting.set_compact(True)
+    actions = {action.text(): action for action in converting.findChildren(QAction)}
+    actions["Swap Units"].trigger()
+    assert not converting._compact
+    assert converting.convert_panel.isVisible()
+    assert converting.convert_panel.source.key == "km"
+
+
+def test_zoomed_mode_switches_fit_the_window_afterwards(window):
+    window.showNormal()
+    QApplication.processEvents()
+    height = window.height()
+    window.showMaximized()
+    QApplication.processEvents()
+    window.set_view_mode(ui.VIEW_CONVERT, animate=False)
+    window.showNormal()
+    # macOS puts back the size from before zooming; the test platform doesn't.
+    window.resize(window.width(), height)
+    QTest.qWait(20)
+    assert window.height() == height + CONVERT_PANEL_HEIGHT + window._pane.spacing()

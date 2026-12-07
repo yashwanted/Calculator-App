@@ -66,7 +66,7 @@ from .engine import (
 from . import history as history_module
 from . import numfmt, rates, units, updates
 from .convert_panel import CONVERT_PANEL_HEIGHT, ConvertPanel
-from .update_banner import UpdateBanner
+from .update_banner import BANNER_HEIGHT, UpdateBanner
 from .history import KIND_CALCULATION, KIND_CONVERSION, HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH, HistoryPanel
 from .icon import make_app_icon
@@ -193,6 +193,7 @@ class MainWindow(QMainWindow):
         self.run_in_background = self._run_on_thread
         self._rates_busy = False
         self._update_busy = False
+        self._manual_update_pending = False  # Help > Check for Updates waits.
         self._pending_release: Optional[updates.Release] = None
         self.theme = DARK_THEME
         self.buttons: dict[str, CalcButton] = {}
@@ -211,6 +212,8 @@ class MainWindow(QMainWindow):
         self._compact = False
         # What compact mode put away: (geometry, history open).
         self._normal_state: Optional[tuple[QByteArray, bool]] = None
+        # While zoomed or full screen: what showed, and the keypad's height.
+        self._parts_before_zoom: Optional[tuple[dict[str, bool], int, int, QSize]] = None
         # Undo and redo. Each undo step is ("engine", snapshot) or ("history", None).
         self._undo_stack: list[tuple[str, Optional[tuple]]] = []
         self._redo_stack: list[tuple] = []
@@ -882,15 +885,22 @@ class MainWindow(QMainWindow):
         The automatic check says nothing unless there is a newer version that
         hasn't been skipped. Help > Check for Updates always reports back.
         """
-        if self._update_busy:
-            return
-        self._update_busy = True
-        self.settings.setValue("lastUpdateCheck", time.time())
         if manual:
             self._show_feedback("Checking for updates…")
+        if self._update_busy:
+            # A check is already running: have it report back when it ends.
+            self._manual_update_pending = self._manual_update_pending or manual
+            return
+        self._update_busy = True
+        self._manual_update_pending = manual
 
         def done(result: object, error: object) -> None:
             self._update_busy = False
+            manual = self._manual_update_pending
+            self._manual_update_pending = False
+            if error is None and isinstance(result, updates.Release):
+                # Only a check that worked counts: a failed one is retried.
+                self.settings.setValue("lastUpdateCheck", time.time())
             if error is not None or not isinstance(result, updates.Release):
                 logger.info("Could not check for updates: %s", error)
                 if manual:
@@ -926,7 +936,8 @@ class MainWindow(QMainWindow):
 
     def _in_convert_mode(self, action) -> None:
         """Run a Convert menu command, switching to Convert mode first."""
-        if self._view_mode != VIEW_CONVERT:
+        if self._view_mode != VIEW_CONVERT or self._compact:
+            # Also leaves compact mode, which hides the converter.
             self.set_view_mode(VIEW_CONVERT, animate=False)
         action()
 
@@ -1130,12 +1141,15 @@ class MainWindow(QMainWindow):
             self.paste_clipboard()
 
     def copy_result(self) -> None:
-        # Copied without grouping, but with the chosen decimal separator.
+        # Cmd+C copies the main display, in every mode; Cmd+Option+C copies
+        # a converted value. Copied without grouping, but with the chosen decimal separator.
         text = self.engine.copy_text.replace(".", self.number_format.decimal)
         if text:
             QGuiApplication.clipboard().setText(text)
             self._show_expression_message("Copied")
             self.announce("Copied")
+        else:
+            self._show_feedback("Nothing to copy")
 
     def paste_clipboard(self) -> None:
         text = numfmt.to_canonical(
@@ -1368,6 +1382,7 @@ class MainWindow(QMainWindow):
         before = self.engine.snapshot()
         self.engine.load_value(entry.value)
         self._remember(before)
+        self.setFocus()  # Typing carries on in the calculator, not the search.
         self._clear_messages(refresh=False)
         self._refresh()
 
@@ -1376,6 +1391,7 @@ class MainWindow(QMainWindow):
         before = self.engine.snapshot()
         if self.engine.load_expression(entry.calculation):
             self._remember(before)
+            self.setFocus()
             self._clear_messages(refresh=False)
             self._refresh()
         else:
@@ -1658,6 +1674,71 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QEvent) -> None:
         self._save_settings()
         super().closeEvent(event)
+
+    # --- Zoomed and full screen ---------------------------------------------
+
+    def _is_filling_screen(self) -> bool:
+        return self.isMaximized() or self.isFullScreen()
+
+    def _layout_parts(self) -> dict[str, bool]:
+        """Which optional parts are showing, each of which sizes the window."""
+        return {
+            "rows": self.scientific_panel.isVisibleTo(self),
+            "convert": self.convert_panel.isVisibleTo(self),
+            "notice": self.update_banner.isVisibleTo(self),
+            "history": self.history_panel.isVisibleTo(self),
+        }
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.WindowStateChange:
+            return
+        if self._is_filling_screen() and self._parts_before_zoom is None:
+            # While zoomed, switching modes or opening history can't resize
+            # the window. Note what it holds now, to adjust its normal size
+            # for whatever changes in the meantime.
+            self._finish_mode_animation()
+            self._parts_before_zoom = (
+                self._layout_parts(),
+                self._keypad.geometry().height(),
+                self.scientific_panel.height(),
+                self.normalGeometry().size(),
+            )
+        elif not self._is_filling_screen() and self._parts_before_zoom is not None:
+            before = self._parts_before_zoom
+            self._parts_before_zoom = None
+            # macOS restores the normal geometry after this event: adjust then.
+            QTimer.singleShot(0, lambda: self._fit_after_zoom(*before))
+
+    def _fit_after_zoom(
+        self, parts: dict[str, bool], keypad: int, rows: int, normal: QSize
+    ) -> None:
+        if self._is_filling_screen():
+            return
+        now = self._layout_parts()
+        if now == parts:
+            return  # Nothing changed: the normal size is still right.
+        spacing = self._pane.spacing()
+        # Worked out from the size before zooming, not the current one, which
+        # the new parts' minimum size may already have stretched.
+        width, height = normal.width(), normal.height()
+        if now["history"] != parts["history"]:
+            width += self.history_panel.width() * (1 if now["history"] else -1)
+        for name, size in (
+            ("convert", CONVERT_PANEL_HEIGHT + spacing),
+            ("notice", BANNER_HEIGHT + spacing),
+        ):
+            if now[name] != parts[name]:
+                height += size if now[name] else -size
+        if now["rows"] != parts["rows"]:
+            if now["rows"]:
+                height += round(keypad * SCIENTIFIC_SHARES / KEYPAD_SHARES) + ROWS_GAP
+            else:
+                height -= rows + ROWS_GAP
+        if (width, height) != (self.width(), self.height()):
+            self.centralWidget().layout().activate()
+            self.layout().activate()
+            self.resize(width, height)
 
 
 def open_url(url: str) -> None:

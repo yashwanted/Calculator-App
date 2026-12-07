@@ -674,3 +674,25 @@ def test_closing_mid_animation_saves_the_finished_size(app, tmp_path):
         assert second.height() == expected
     finally:
         second.close()
+
+
+def test_manual_check_during_an_automatic_one_reports_back(window):
+    waiting = []
+    window.run_in_background = lambda work, done: waiting.append((work, done))
+    window.network.release = updates.Release(__version__, updates.RELEASES_PAGE)
+    window.check_for_updates()  # Automatic, still running...
+    window.check_for_updates(manual=True)  # ...when the user asks.
+    assert len(waiting) == 1
+    work, done = waiting.pop()
+    done(work(), None)
+    assert window.expression_label.text() == "You have the latest version"
+
+
+def test_a_failed_check_is_tried_again_next_launch(window):
+    window.network.online = False
+    window.settings.setValue("lastUpdateCheck", 0.0)
+    window.check_for_updates()
+    assert window.settings.value("lastUpdateCheck", 0.0, type=float) == 0.0
+    window.network.online = True
+    window.check_for_updates()
+    assert window.settings.value("lastUpdateCheck", 0.0, type=float) > 0
