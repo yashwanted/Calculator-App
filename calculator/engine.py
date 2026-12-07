@@ -192,7 +192,8 @@ _DISPLAY_OPERATORS = {
 _POWER_OPERATORS = ("^", "root")
 _SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 
-_NUMBER_RE = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+# The exponent's minus may be the typographic one the app displays: 1e−9.
+_NUMBER_RE = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+\-−]?\d+)?")
 _MISPLACED_COMMA_RE = re.compile(r",(?!\d{3}(?!\d))")
 _SQRT_WORD_RE = re.compile(r"sqrt", re.IGNORECASE)
 # Words accepted when pasting, longest first so "asin" isn't read as "a" "sin".
@@ -306,6 +307,7 @@ def _superscript_tokens(text: str) -> list[Token]:
 
 
 def _number_token(text: str) -> Token:
+    text = text.replace("−", "-")
     try:
         value = Decimal(text)
         magnitude = value.adjusted()
@@ -422,7 +424,7 @@ class _Parser:
                 self.position += 1
                 value, _ = self._factor()
                 if value < 0:
-                    raise InvalidInputError()
+                    raise DomainError()  # Not a real number, like (−4) ʸ√ 2.
                 return value.sqrt(), False
             return self._power()
         finally:
@@ -573,8 +575,10 @@ def format_number(value: Decimal, places: Optional[int] = None) -> str:
     exponent = rounded.adjusted()
     if places is not None and (rounded.is_zero() or exponent <= MAX_FIXED_EXPONENT):
         with localcontext() as context:
-            context.prec = MAX_DISPLAY_DIGITS + places + 2
-            fixed = rounded.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+            context.prec = max(exponent, 0) + places + 3
+            # Rounded once, from the full value: never via 16 digits first,
+            # which could round twice or pad with zeros that aren't real.
+            fixed = value.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
         if fixed.is_zero():
             fixed = abs(fixed)  # Never "-0.00".
         return _group_thousands(format(fixed, "f"))
@@ -619,7 +623,16 @@ def _render_tokens(tokens: list[Token]) -> str:
             else:
                 parts.append(symbol)
         elif token.kind == NUM:
-            parts.append(token.text.replace("-", "−"))
+            text = token.text.replace("-", "−")
+            following = tokens[index + 1] if index + 1 < len(tokens) else None
+            raised = (
+                following is not None
+                and following.kind == OP
+                and following.text in _POWER_OPERATORS
+            )
+            if raised and text.startswith("−"):
+                text = f"({text})"  # (−2)² is 4, whereas −2² would be −4.
+            parts.append(text)
         elif token.kind == FUNC:
             parts.append(_FUNCTION_LABELS[token.text])
         else:
@@ -633,6 +646,8 @@ def _raised_exponent(tokens: list[Token], index: int) -> Optional[str]:
     is a small whole number standing on its own."""
     if index + 1 >= len(tokens):
         return None
+    if index > 0 and tokens[index - 1].kind == SQ:
+        return None  # 2²^3 must not run together as 2²³.
     exponent = tokens[index + 1]
     if exponent.kind != NUM or not exponent.text.isdigit() or len(exponent.text) > 3:
         return None
@@ -1010,7 +1025,10 @@ class Calculator:
             if symbol == "-":
                 self._tokens.append(_op("-"))
         elif last == OP:
-            if _is_binary_position(self._tokens, len(self._tokens) - 1):
+            previous = self._tokens[-1].text
+            if previous in _POWER_OPERATORS and symbol == "-":
+                self._tokens.append(_op("-"))  # A negative exponent: 2^−3.
+            elif _is_binary_position(self._tokens, len(self._tokens) - 1):
                 self._tokens[-1] = _op(symbol)  # Changed their mind: replace.
             elif symbol == "+":
                 self._tokens.pop()  # "(−" then "+" cancels the minus.
@@ -1198,6 +1216,9 @@ class Calculator:
         operand = self._take_operand()
         if len(operand) > MAX_OPERAND_TOKENS:
             operand = [_num(self._evaluate(operand))]
+        if operand[0].kind == SQRT:
+            # √ would otherwise take the percent inside: √(9)% must be 3%.
+            operand = [TOKEN_LP, *operand, TOKEN_RP]
         fraction = self._evaluate([*operand, TOKEN_PCT])
         base = self._percent_base()
         self._tokens.extend([*operand, TOKEN_PCT])

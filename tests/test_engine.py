@@ -11,11 +11,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from calculator.engine import (  # noqa: E402
     DIVIDE_BY_ZERO_MESSAGE,
-    INVALID_INPUT_MESSAGE,
     TOO_LARGE_MESSAGE,
     Calculator,
     CalcError,
     DivideByZeroError,
+    DomainError,
     InvalidInputError,
     evaluate,
     format_number,
@@ -121,7 +121,7 @@ def test_evaluate_division_by_zero():
 
 
 def test_evaluate_square_root_of_negative():
-    with pytest.raises(InvalidInputError):
+    with pytest.raises(DomainError):
         evaluate("√(-4)")
 
 
@@ -444,7 +444,7 @@ def test_square_root():
 
 def test_square_root_of_negative_is_an_error():
     calculator = press(Calculator(), "4 negate sqrt")
-    assert calculator.error == INVALID_INPUT_MESSAGE
+    assert calculator.error == "Not defined"  # Like (−4) ʸ√ 2 and ln(−1).
     assert press(calculator, "9 sqrt").display == "3"
 
 
@@ -684,7 +684,7 @@ def test_paste_valid(text, expected_display):
 
 @pytest.mark.parametrize(
     "text",
-    ["", "hello", "2 +", "1,2", ")", "2 ^^ 2", "1" * 501, "√(-1)", "1e99999"],
+    ["", "hello", "2 +", "1,2", ")", "2 ^^ 2", "1" * 501, "1e99999"],
 )
 def test_paste_invalid_changes_nothing(text):
     calculator = press(Calculator(), "2 + 3")

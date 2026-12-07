@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from calculator import mathfuncs  # noqa: E402
+from calculator import mathfuncs, numfmt  # noqa: E402
 from calculator.engine import (  # noqa: E402
     DEGREES,
     RADIANS,
@@ -20,6 +20,7 @@ from calculator.engine import (  # noqa: E402
     InvalidInputError,
     NumberTooLargeError,
     evaluate,
+    format_number,
 )
 
 
@@ -373,3 +374,70 @@ def test_pasting_out_of_range_numbers_never_crashes(text, result, shown):
     calculator = press(Calculator(), "5")
     assert calculator.paste(text) is result
     assert calculator.display == shown
+
+
+def finished(keys: str) -> tuple[str, str]:
+    """The expression line and result after pressing ``keys``."""
+    calculator = press(Calculator(), keys)
+    return calculator.expression, calculator.display
+
+
+@pytest.mark.parametrize(
+    "keys, expression, result",
+    [
+        ("2 square ^ 3 =", "2²^3 =", "64"),  # Not 2²³.
+        ("2 negate ^ 2 =", "(−2)² =", "4"),  # Not −2², which is −4.
+        ("2 ^ - 3 =", "2^−3 =", "0.125"),  # The minus belongs to the exponent.
+        ("9 sqrt % =", "(√(9))% =", "0.03"),  # 3%, not √(9%).
+        ("100 + 9 sqrt % =", "100 + (√(9))% =", "103"),
+    ],
+)
+def test_expressions_show_what_they_calculate(keys, expression, result):
+    assert finished(keys) == (expression, result)
+    # And the expression, loaded back from the history, means the same.
+    reloaded = Calculator()
+    assert reloaded.load_expression(expression)
+    assert format_number(reloaded.live_value()) == result
+
+
+def test_scientific_notation_reloads_with_its_negative_exponent():
+    calculator = Calculator()
+    assert calculator.paste("1e-9*2")
+    calculator.press("=")
+    assert "e−9" in calculator.expression
+    reloaded = Calculator()
+    assert reloaded.load_expression(calculator.expression)
+    assert reloaded.live_value() == Decimal("2e-9")
+
+
+def test_square_root_of_a_negative_is_not_defined():
+    assert press(Calculator(), "4 negate sqrt").error == UNDEFINED_MESSAGE
+
+
+@pytest.mark.parametrize(
+    "value, places, shown",
+    [
+        ("1234567890.123456789", 8, "1,234,567,890.12345679"),  # No padding zeros.
+        ("0.44999999999999999", 1, "0.4"),  # Rounded once, not twice.
+        ("2.675", 2, "2.68"),
+        ("-0.001", 2, "0.00"),
+    ],
+)
+def test_fixed_places_round_the_full_value_once(value, places, shown):
+    assert format_number(Decimal(value), places) == shown
+
+
+@pytest.mark.parametrize(
+    "key, text, canonical",
+    [
+        ("dot-comma", "3.14", "3.14"),  # A decimal point, not a group.
+        ("dot-comma", "1.234", "1234"),
+        ("dot-comma", "1.234.567", "1234567"),
+        ("dot-comma", "1.234,5", "1234.5"),
+        ("dot-comma", "1,234.5", "1,234.5"),
+        ("space-comma", "1234.5", "1234.5"),
+        ("space-comma", "1 234,5", "1234.5"),
+    ],
+)
+def test_pasted_points_in_decimal_comma_formats(key, text, canonical):
+    assert numfmt.to_canonical(text, numfmt.format_for(key)) == canonical

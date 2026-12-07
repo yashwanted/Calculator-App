@@ -13,6 +13,7 @@ from dataclasses import dataclass
 _THIN_SPACE = " "
 _SPECIAL_SPACES = ("\u00a0", _THIN_SPACE, "\u2009")
 _SPACE_BETWEEN_DIGITS = re.compile(r"(?<=\d) (?=\d)")
+_NOT_A_GROUP_POINT = re.compile(r"\.(?!\d{3}(?!\d))")
 
 
 @dataclass(frozen=True)
@@ -68,4 +69,11 @@ def to_canonical(text: str, number_format: NumberFormat) -> str:
     last_comma, last_point = text.rfind(","), text.rfind(".")
     if last_comma != -1 and last_point > last_comma:
         return text  # Both present, ending in a point: already canonical.
+    if last_comma == -1 and last_point != -1:
+        # Only points. They group thousands only if the format groups with a
+        # point and every point is followed by exactly three digits, as in
+        # 1.234.567. Otherwise, as in 3.14, the point is a decimal point.
+        grouping = number_format.group == "." and not _NOT_A_GROUP_POINT.search(text)
+        if not grouping:
+            return text
     return text.replace(".", "").replace(",", ".")
