@@ -737,3 +737,12 @@ def test_release_names_with_a_suffix(tag, version):
 )
 def test_redirects_must_stay_on_https(url, allowed):
     assert net.is_allowed_redirect(url) is allowed
+
+
+def test_turning_update_checks_on_checks_straight_away(window):
+    window.online = True
+    window.set_auto_updates(False)
+    window.settings.setValue("lastUpdateCheck", 0.0)
+    assert window.network.release_calls == 0
+    window.set_auto_updates(True)
+    assert window.network.release_calls == 1

@@ -283,13 +283,14 @@ def _entry_to_json(entry: HistoryEntry) -> dict:
 # --- Searching ----------------------------------------------------------------
 
 _SEARCH_EQUIVALENTS = str.maketrans(
-    {"×": "*", "÷": "/", "−": "-", "–": "-", ",": None, " ": None, " ": None}
+    {"×": "*", "x": "*", "÷": "/", "−": "-", "–": "-", ",": None, " ": None, " ": None}
 )
 
 
 def _searchable(text: str) -> str:
     """Lower-case, without spaces or thousands separators, and with typed
-    operators standing for the displayed ones, so "1250*2" finds "1,250 × 2"."""
+    operators standing for the displayed ones, so "1250*2" and "1250x2" (X is
+    the multiply key) find "1,250 × 2"."""
     return text.lower().translate(_SEARCH_EQUIVALENTS)
 
 

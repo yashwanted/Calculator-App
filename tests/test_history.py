@@ -719,3 +719,36 @@ def test_headings_follow_the_date_after_midnight(filled):
     panel.today = lambda: date.fromtimestamp(NOON) + timedelta(days=1)
     panel.refresh_if_new_day()
     assert "Today" not in panel.headings() and "Yesterday" in panel.headings()
+
+
+def test_search_x_finds_times_and_return_uses_a_single_match(filled):
+    panel = filled.history_panel
+    filled.history.add("1,250 × 2 =", "2,500", "2500")
+    panel.refresh()
+    filled.activateWindow()
+    filled.find_in_history()
+    QTest.keyClicks(panel.search, "1250x2")
+    assert results(panel) == ["2,500"]
+    QTest.keyClick(panel.search, Qt.Key.Key_Return)
+    assert filled.value_label.text() == "2,500"
+    assert QApplication.focusWidget() is filled
+
+
+def test_menus_grey_out_what_cannot_act_but_shortcuts_still_work(window):
+    edit = next(a.menu() for a in window.menuBar().actions() if a.text() == "Edit")
+    actions = {action.text(): action for action in edit.actions()}
+    edit.aboutToShow.emit()
+    assert not actions["Undo"].isEnabled() and not actions["Redo"].isEnabled()
+    assert not actions["Clear History"].isEnabled()
+    edit.aboutToHide.emit()
+    assert actions["Undo"].isEnabled()  # So Cmd+Z keeps working.
+    QTest.keyClicks(window, "5")
+    edit.aboutToShow.emit()
+    assert actions["Undo"].isEnabled() and not actions["Redo"].isEnabled()
+    edit.aboutToHide.emit()
+
+
+def test_copy_during_an_error_says_there_is_nothing_to_copy(window):
+    QTest.keyClicks(window, "1/0=")
+    window.copy_result()
+    assert window.expression_label.text() == "Nothing to copy"

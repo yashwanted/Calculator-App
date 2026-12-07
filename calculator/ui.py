@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from decimal import Decimal, InvalidOperation
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import (
     QByteArray,
@@ -453,6 +453,10 @@ class MainWindow(QMainWindow):
         export_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
         export_action.triggered.connect(self.export_history)
         file_menu.addAction(export_action)
+        # Each is greyed out while its menu is open if it can't do anything.
+        self._menu_conditions: list[tuple[QAction, Callable[[], bool]]] = [
+            (export_action, lambda: bool(self.history.entries)),
+        ]
 
         edit = bar.addMenu("Edit")
         self.undo_action = QAction("Undo", self)
@@ -480,6 +484,11 @@ class MainWindow(QMainWindow):
         clear_action = QAction("Clear History", self)
         clear_action.triggered.connect(self._clear_history)
         edit.addAction(clear_action)
+        self._menu_conditions += [
+            (self.undo_action, self._can_undo),
+            (self.redo_action, lambda: bool(self._redo_stack)),
+            (clear_action, lambda: bool(self.history.entries)),
+        ]
 
         view = bar.addMenu("View")
         self.history_action = QAction("Show History", self)
@@ -554,6 +563,13 @@ class MainWindow(QMainWindow):
             action.setShortcut(QKeySequence(shortcut))
             action.triggered.connect(lambda _=False, run=handler: run())
             convert.addAction(action)
+            if handler in (self.copy_converted_value, self.use_converted_value):
+                self._menu_conditions.append((action, self._has_converted_value))
+
+        for menu in (file_menu, edit, convert):
+            menu.aboutToShow.connect(self._grey_out_menu_items)
+            # Enabled again once closed, so that the shortcuts always work.
+            menu.aboutToHide.connect(self._enable_menu_items)
 
         help_menu = bar.addMenu("Help")
         # On macOS, Qt moves this into the app menu, where About belongs.
@@ -819,9 +835,13 @@ class MainWindow(QMainWindow):
 
     def _start_automatic_requests(self) -> None:
         self._refresh_rates_if_due()
+        self._check_for_updates_if_due()
+
+    def _check_for_updates_if_due(self) -> None:
+        """Check if allowed, and not checked successfully in the last day."""
         last_check = self.settings.value("lastUpdateCheck", 0.0, type=float)
         due = not 0 <= time.time() - last_check < updates.CHECK_INTERVAL_SECONDS
-        if self.auto_updates and due:
+        if self.online and self.auto_updates and due:
             self.check_for_updates()
 
     def _refresh_rates_if_due(self) -> None:
@@ -1102,6 +1122,23 @@ class MainWindow(QMainWindow):
         self._clear_messages(refresh=False)
         self._refresh()
 
+    def _can_undo(self) -> bool:
+        return any(
+            kind == "engine" or self.history_panel.can_undo
+            for kind, _state in self._undo_stack
+        )
+
+    def _has_converted_value(self) -> bool:
+        return self._view_mode == VIEW_CONVERT and self.convert_panel.result is not None
+
+    def _grey_out_menu_items(self) -> None:
+        for action, can_act in self._menu_conditions:
+            action.setEnabled(can_act())
+
+    def _enable_menu_items(self) -> None:
+        for action, _can_act in self._menu_conditions:
+            action.setEnabled(True)
+
     def announce(self, message: str) -> None:
         """Have VoiceOver (when running) speak a result or message."""
         if QAccessible.isActive():
@@ -1306,6 +1343,7 @@ class MainWindow(QMainWindow):
     def set_auto_updates(self, on: bool) -> None:
         self.auto_updates = bool(on)
         self.settings.setValue("checkUpdates", self.auto_updates)
+        self._check_for_updates_if_due()  # Straight away, as rates do.
         self._sync_settings_window()
 
     def set_auto_rates(self, on: bool) -> None:

@@ -477,6 +477,13 @@ class HistoryPanel(QFrame):
             else:
                 self.focus_released.emit()
             return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.search.text():
+            shown = self.shown_entries()
+            if len(shown) == 1:
+                # Only one match: Enter uses it, as picking it would.
+                self._release_focus()
+                self.use_result.emit(shown[0])
+                return True
         if key in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.focus_list()
             return True

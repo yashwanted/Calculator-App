@@ -574,3 +574,8 @@ def test_conversions_in_history_use_the_minus_sign(converting):
     QTest.keyClicks(converting, "=")
     entry = converting.history.entries[0]
     assert (entry.expression, entry.result) == ("−40 °C =", "−40 °F")
+
+
+def test_unit_search_finds_micrometres_by_meter():
+    found = [unit.key for unit in units.search(units.CATEGORIES[0].units, "meter")]
+    assert "um" in found and "nm" in found

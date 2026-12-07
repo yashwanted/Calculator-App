@@ -253,7 +253,9 @@ it, and `Esc` returns to the keypad. Right-click an entry for more.
 - Pick a category, then the two units. The unit lists have a search box, and
   each category remembers the units you last used.
 - Every unit is defined exactly: an inch is 0.0254 m, a pound 0.45359237 kg.
-  Results are shown to 10 significant digits.
+  Results are shown to 10 significant digits, or to the **Decimal places**
+  setting if you choose one. Money uses its own decimal places, such as 2 for
+  dollars. Values that can't exist, such as below absolute zero, say so.
 - **Data** has both kinds of unit: kB, MB and GB count in 1000s, and KiB, MiB
   and GiB in 1024s.
 - `=` adds the conversion to the history. **Use in Calculator** takes the result
@@ -275,11 +277,13 @@ downloaded, the app says so rather than showing a number.
 ### History
 
 - **Search** matches calculations and results, ignoring digit grouping and
-  spaces: `1250*2` finds `1,250 × 2 = 2,500`.
+  spaces: `1250*2` and `1250x2` both find `1,250 × 2 = 2,500`. When only one
+  entry matches, `Return` uses it.
 - **Pinned** entries stay at the top and are never removed by the 500-entry
-  limit.
+  limit while pinned.
 - **Use Calculation** puts a whole calculation back in the display to edit.
-- **Clear History** can be undone, from the bar that appears or with `Cmd+Z`.
+- **Clear History** and deletes can be undone, from the bar that appears or
+  with `Cmd+Z`, which takes back several deletes in turn.
   It asks first if three or more entries are pinned.
 - Drag the panel's left edge to make it wider.
 
