@@ -4,7 +4,7 @@ the right-click menu, undo, keyboard navigation, export and resizing."""
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -523,7 +523,8 @@ def test_copy_and_paste_shortcuts_act_on_the_search_box_when_it_has_focus(filled
 def test_export_writes_csv_or_text_by_extension(filled, tmp_path):
     csv_path = tmp_path / "out.csv"
     assert filled.write_history_export(str(csv_path))
-    lines = csv_path.read_text(encoding="utf-8").splitlines()
+    assert csv_path.read_bytes().startswith(b"\xef\xbb\xbf")  # Excel reads UTF-8.
+    lines = csv_path.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0] == "Date,Time,Calculation,Result,Pinned"
     assert lines[1] == "2026-11-14,12:00:00,sin(30),0.5,"
     assert len(lines) == 6
@@ -698,3 +699,23 @@ def test_using_a_search_result_gives_the_keyboard_back(filled):
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_7)
     assert filled.value_label.text() == "7"
     assert panel.search.text() == "15"
+
+
+def test_csv_cells_are_never_run_as_formulas():
+    entries = [
+        HistoryEntry("−40 °C =", "-40 °F", "-40", kind=history.KIND_CONVERSION),
+        HistoryEntry("=HYPERLINK(1) =", "@x", "1"),
+        HistoryEntry("9 − 20 =", "-11", "-11"),
+    ]
+    rows = history.to_csv(entries).splitlines()[1:]
+    assert rows[0].endswith(",−40 °C,'-40 °F,")
+    assert rows[1].endswith(",'=HYPERLINK(1),'@x,")
+    assert rows[2].endswith(",9 − 20,-11,")  # A negative number stays a number.
+
+
+def test_headings_follow_the_date_after_midnight(filled):
+    panel = filled.history_panel
+    assert "Today" in panel.headings()
+    panel.today = lambda: date.fromtimestamp(NOON) + timedelta(days=1)
+    panel.refresh_if_new_day()
+    assert "Today" not in panel.headings() and "Yesterday" in panel.headings()

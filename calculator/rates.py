@@ -113,7 +113,8 @@ def parse(data: object, fetched: Optional[float] = None) -> Optional[Rates]:
         return None
     when = data.get("fetched", fetched)
     if isinstance(when, bool) or not isinstance(when, (int, float, Decimal)):
-        when = time.time() if fetched is None else fetched
+        # A saved copy without its time counts as old, so it gets refreshed.
+        when = 0.0 if fetched is None else fetched
     return Rates(base, day, rates, float(when))
 
 

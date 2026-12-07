@@ -530,3 +530,47 @@ def test_zoomed_mode_switches_fit_the_window_afterwards(window):
     window.resize(window.width(), height)
     QTest.qWait(20)
     assert window.height() == height + CONVERT_PANEL_HEIGHT + window._pane.spacing()
+
+
+@pytest.mark.parametrize(
+    "category, source, target, value, message",
+    [
+        ("temperature", "c", "k", "-500", "Below absolute zero"),
+        ("temperature", "k", "c", "-1", "Below absolute zero"),
+        ("fuel", "l100km", "mpg_us", "-5", "Can't convert this value"),
+    ],
+)
+def test_impossible_values_say_so(converting, category, source, target, value, message):
+    panel = converting.convert_panel
+    panel.set_category(category)
+    panel.set_units(source, target)
+    panel.set_value(Decimal(value))
+    assert shown(converting) == message
+
+
+def test_absolute_zero_itself_converts(converting):
+    panel = converting.convert_panel
+    panel.set_category("temperature")
+    panel.set_units("k", "c")
+    panel.set_value(Decimal(0))
+    assert shown(converting) == "= −273.15 °C"
+
+
+def test_tiny_values_are_not_rounded_to_zero(converting):
+    panel = converting.convert_panel
+    panel.set_category("length")
+    panel.set_units("nm", "mi")
+    converting.set_decimal_places(2)
+    QTest.keyClicks(converting, "1")
+    assert shown(converting) != "= 0.00 mi"
+    assert shown(converting).startswith("= 6.21")
+
+
+def test_conversions_in_history_use_the_minus_sign(converting):
+    panel = converting.convert_panel
+    panel.set_category("temperature")
+    panel.set_units("c", "f")
+    converting.engine.paste("-40")
+    QTest.keyClicks(converting, "=")
+    entry = converting.history.entries[0]
+    assert (entry.expression, entry.result) == ("−40 °C =", "−40 °F")

@@ -213,6 +213,7 @@ class HistoryPanel(QFrame):
         self._undo_steps: list[list[HistoryEntry]] = []
         self._drag_start_width = HISTORY_PANEL_WIDTH
         self.today: Callable[[], date] = date.today  # Replaceable in tests.
+        self._headings_day: Optional[date] = None  # The day the headings are for.
         # Set by the window, to show numbers in the chosen format.
         self.format_expression: Callable[[str], str] = lambda text: text
         self.format_result: Callable[[HistoryEntry], str] = lambda entry: entry.result
@@ -326,6 +327,11 @@ class HistoryPanel(QFrame):
         self._delegate.theme = theme
         self.list.viewport().update()
 
+    def refresh_if_new_day(self) -> None:
+        """After midnight, "Today" means another day: redo the headings."""
+        if self.today() != self._headings_day:
+            self.refresh()
+
     def refresh(self) -> None:
         """Rebuild the list: pinned entries first, then the rest by day."""
         selected = self.selected_entry()
@@ -338,6 +344,7 @@ class HistoryPanel(QFrame):
             for entry in pinned:
                 self._add_entry(entry)
         today = self.today()
+        self._headings_day = today
         heading = None
         for entry in shown:
             if entry.pinned:

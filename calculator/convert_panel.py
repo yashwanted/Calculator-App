@@ -141,6 +141,9 @@ class ConvertPanel(QWidget):
         self.target: Unit = self.category.unit(self.category.default_to)
         # The last pair of units used in each category: {key: (from, to)}.
         self.pairs: dict[str, tuple[str, str]] = {}
+        # True while the units shown stand in for saved ones that are missing,
+        # such as a currency without rates yet. They are then not saved.
+        self.substituted = False
         self.value: Optional[Decimal] = None
         self.result: Optional[Decimal] = None
         # Set by the window, to show numbers in the chosen format. The second
@@ -241,7 +244,9 @@ class ConvertPanel(QWidget):
         there. Used when currency rates arrive or change."""
         self.categories = list(categories)
         current = self.category_for(self.category.key) or self.categories[0]
-        self.set_category(current.key, notify=False)
+        # Units shown only because the saved ones were missing must not
+        # replace the saved ones: once the rates arrive, they may be there.
+        self.set_category(current.key, notify=False, remember=not self.substituted)
 
     def set_category(
         self, key: object, notify: bool = True, remember: bool = True
@@ -254,14 +259,20 @@ class ConvertPanel(QWidget):
         chosen = self.category_for(key)
         if chosen is None:
             return
-        if remember:
+        if remember and not self.substituted:
             self.pairs[self.category.key] = (self.source.key, self.target.key)
         self.category = chosen
         source_key, target_key = self.pairs.get(
             chosen.key, (chosen.default_from, chosen.default_to)
         )
-        self.source = chosen.unit(source_key) or chosen.unit(chosen.default_from)
-        self.target = chosen.unit(target_key) or chosen.unit(chosen.default_to)
+        source, target = chosen.unit(source_key), chosen.unit(target_key)
+        self.substituted = source is None or target is None
+        self.source = source or chosen.unit(chosen.default_from)
+        self.target = target or chosen.unit(chosen.default_to)
+        if self.source is self.target:
+            # Never USD → USD because one saved currency is missing.
+            other = chosen.default_to if self.source.key != chosen.default_to else chosen.default_from
+            self.target = chosen.unit(other)
         self._sync()
         if notify:
             self.selection_changed.emit()
@@ -270,11 +281,13 @@ class ConvertPanel(QWidget):
         source, target = self.category.unit(source_key), self.category.unit(target_key)
         if source is not None and target is not None:
             self.source, self.target = source, target
+            self.substituted = False  # Chosen now, so worth remembering.
             self._sync()
             self.selection_changed.emit()
 
     def swap(self) -> None:
         self.source, self.target = self.target, self.source
+        self.substituted = False
         self._sync()
         self.selection_changed.emit()
 
@@ -367,9 +380,11 @@ class ConvertPanel(QWidget):
         problem = self.unavailable.get(self.category.key, "")
         if self.value is not None and not problem:
             try:
-                self.result = units.convert(self.value, self.source, self.target)
-            except ConversionError:
-                problem = "Can't convert this value"
+                self.result = units.convert(
+                    self.value, self.source, self.target, self.category
+                )
+            except ConversionError as error:
+                problem = error.message
         text = f"= {self.result_text()}".replace("-", "−") if self.result is not None else problem
         self.result_label.set_text(text)
         self.result_label.set_color(

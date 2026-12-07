@@ -341,12 +341,28 @@ def to_csv(entries: Iterable[HistoryEntry]) -> str:
             [
                 f"{when:%Y-%m-%d}" if when else "",
                 f"{when:%H:%M:%S}" if when else "",
-                entry.calculation,
-                entry.result.replace(",", ""),
+                _spreadsheet_text(entry.calculation),
+                _spreadsheet_text(entry.result.replace(",", "")),
                 "yes" if entry.pinned else "",
             ]
         )
     return output.getvalue()
+
+
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _spreadsheet_text(text: str) -> str:
+    """Text a spreadsheet won't run as a formula. A cell starting with =, +,
+    - or @ is one, unless it is just a number such as -11, which stays a
+    number; otherwise an apostrophe in front keeps it as text."""
+    if not text.startswith(_FORMULA_STARTS):
+        return text
+    try:
+        float(text)
+    except ValueError:
+        return "'" + text
+    return text
 
 
 def to_text(entries: Iterable[HistoryEntry]) -> str:

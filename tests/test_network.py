@@ -696,3 +696,44 @@ def test_a_failed_check_is_tried_again_next_launch(window):
     window.network.online = True
     window.check_for_updates()
     assert window.settings.value("lastUpdateCheck", 0.0, type=float) > 0
+
+
+def test_a_saved_currency_without_rates_yet_is_kept(app, tmp_path):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("convertCategory", rates.CATEGORY_KEY)
+    settings.setValue("convertPairs", json.dumps({rates.CATEGORY_KEY: ["SEK", "USD"]}))
+    settings.sync()
+    network = Network()
+    data = dict(FRANKFURTER, rates={**FRANKFURTER["rates"], "SEK": Decimal("11.5")})
+    network.rates = rates.parse(data, fetched=time.time())
+    window, _ = make_window(tmp_path, network)
+    try:
+        panel = window.convert_panel
+        window.set_view_mode(ui.VIEW_CONVERT, animate=False)
+        # SEK isn't among the currencies listed before any rates arrive...
+        assert panel.source is not panel.target  # ...but it is never USD → USD.
+        window.refresh_rates(manual=True)
+        assert (panel.source.key, panel.target.key) == ("SEK", "USD")
+    finally:
+        window.close()
+
+
+def test_a_cached_copy_without_its_time_is_refreshed():
+    data = dict(FRANKFURTER)  # As saved, but without "fetched".
+    assert rates.needs_refresh(rates.parse(data))
+
+
+@pytest.mark.parametrize(
+    "tag, version",
+    [("v1.2.0-hotfix", (1, 2, 0)), ("V1.2", (1, 2, 0)), ("1.2.0-rc1", None)],
+)
+def test_release_names_with_a_suffix(tag, version):
+    assert updates.parse_version(tag) == version
+
+
+@pytest.mark.parametrize(
+    "url, allowed",
+    [("https://api.github.com/x", True), ("http://api.github.com/x", False)],
+)
+def test_redirects_must_stay_on_https(url, allowed):
+    assert net.is_allowed_redirect(url) is allowed

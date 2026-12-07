@@ -28,11 +28,27 @@ class CertificateError(NetworkError):
     """The server's certificate couldn't be verified."""
 
 
-def urlopen(request, timeout, context):
-    """Open a request. A function of this module so tests can replace it."""
-    from urllib.request import urlopen as open_url
+def is_allowed_redirect(url: str) -> bool:
+    """A redirect may only lead to another HTTPS address."""
+    return url.startswith("https://")
 
-    return open_url(request, timeout=timeout, context=context)
+
+def urlopen(request, timeout, context):
+    """Open a request. A function of this module so tests can replace it.
+
+    Redirects are followed only to other HTTPS addresses.
+    """
+    from urllib.error import URLError
+    from urllib.request import HTTPRedirectHandler, HTTPSHandler, build_opener
+
+    class HttpsOnlyRedirects(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not is_allowed_redirect(newurl):
+                raise URLError("Redirected away from HTTPS")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = build_opener(HTTPSHandler(context=context), HttpsOnlyRedirects)
+    return opener.open(request, timeout=timeout)
 
 
 def ssl_context():

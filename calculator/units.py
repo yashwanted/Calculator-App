@@ -27,6 +27,10 @@ DISPLAY_DIGITS = 10
 class ConversionError(ArithmeticError):
     """The value can't be converted, such as 0 L/100 km to miles per gallon."""
 
+    def __init__(self, message: str = "Can't convert this value"):
+        super().__init__(message)
+        self.message = message
+
 
 def _exact(text: str) -> Decimal:
     return Decimal(text)
@@ -64,6 +68,9 @@ class Category:
     default_from: str
     default_to: str
     note: str = ""  # Shown under the result, where a definition needs saying.
+    # Values whose base unit is below this don't exist, with what to say.
+    lowest_base: Optional[Decimal] = None
+    below_lowest: str = "Can't convert this value"
     _by_key: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -172,6 +179,8 @@ _TEMPERATURE = Category(
     ),
     "c",
     "f",
+    lowest_base=Decimal(0),
+    below_lowest="Below absolute zero",
 )
 
 _SPEED = Category(
@@ -309,6 +318,7 @@ _FUEL = Category(
     ),
     "mpg_us",
     "l100km",
+    lowest_base=Decimal(0),  # A negative distance per litre means nothing.
 )
 
 CATEGORIES: tuple[Category, ...] = (
@@ -333,11 +343,14 @@ def category(key: object) -> Optional[Category]:
     return _CATEGORY_BY_KEY.get(key)
 
 
-def convert(value: Decimal, source: Unit, target: Unit) -> Decimal:
+def convert(
+    value: Decimal, source: Unit, target: Unit, category: Optional[Category] = None
+) -> Decimal:
     """Convert ``value`` between two units of the same category.
 
     Raises ``ConversionError`` where there is no answer: zero in a unit that
-    runs the other way, or a result too large to show.
+    runs the other way, a value the category can't have (such as below
+    absolute zero), or a result too large to show.
     """
     context = Context(prec=_WORKING_DIGITS, rounding=ROUND_HALF_EVEN)
     try:
@@ -346,6 +359,9 @@ def convert(value: Decimal, source: Unit, target: Unit) -> Decimal:
                 base = source.factor / value
             else:
                 base = (value + source.offset) * source.factor
+            lowest = category.lowest_base if category is not None else None
+            if lowest is not None and base < lowest:
+                raise ConversionError(category.below_lowest)
             if target.inverse:
                 result = target.factor / base
             else:

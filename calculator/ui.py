@@ -803,7 +803,8 @@ class MainWindow(QMainWindow):
 
     def _conversion_changed(self) -> None:
         panel = self.convert_panel
-        panel.pairs[panel.category.key] = (panel.source.key, panel.target.key)
+        if not panel.substituted:
+            panel.pairs[panel.category.key] = (panel.source.key, panel.target.key)
         self.settings.setValue("convertCategory", panel.category.key)
         self.settings.setValue("convertPairs", json.dumps(panel.pairs))
         self._sync_currency_note()
@@ -948,8 +949,12 @@ class MainWindow(QMainWindow):
         if panel.value is None or panel.result is None:
             return
         places = panel.target.places
-        expression = f"{format_number(panel.value)} {panel.source.symbol} ="
-        result = f"{format_number(panel.shown_result(), places)} {panel.target.symbol}"
+        # With the typographic minus, as calculations have: −40 °C. (A plain
+        # hyphen also makes spreadsheets read an exported "-40 °C" as a formula.)
+        value = format_number(panel.value).replace("-", "−")
+        converted = format_number(panel.shown_result(), places).replace("-", "−")
+        expression = f"{value} {panel.source.symbol} ="
+        result = f"{converted} {panel.target.symbol}"
         latest = self.history.entries[0] if self.history.entries else None
         if (
             latest is not None
@@ -1241,6 +1246,9 @@ class MainWindow(QMainWindow):
         (money), otherwise the Decimal places setting."""
         if places is None:
             places = self.engine.decimal_places
+            if places is not None and not value.is_zero():
+                if Decimal(format_number(value, places).replace(",", "")).is_zero():
+                    places = None  # 1 mm in miles is not 0.00: show its digits.
         return self._localized(format_number(value, places))
 
     def _apply_number_format(self) -> None:
@@ -1428,10 +1436,14 @@ class MainWindow(QMainWindow):
         entries = self.history.entries
         if path.lower().endswith(".txt"):
             text = history_module.to_text(entries)
+            encoding = "utf-8"
         else:
             text = history_module.to_csv(entries)
+            # The marker at the start tells Excel the file is UTF-8, so that
+            # ×, ÷, −, ° and µ don't come out garbled.
+            encoding = "utf-8-sig"
         try:
-            with open(path, "w", encoding="utf-8", newline="") as file:
+            with open(path, "w", encoding=encoding, newline="") as file:
                 file.write(text)
         except OSError:
             logger.warning("Could not export the history to %s", path)
@@ -1691,6 +1703,9 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            # Coming back to the app, perhaps the next day.
+            self.history_panel.refresh_if_new_day()
         if event.type() != QEvent.Type.WindowStateChange:
             return
         if self._is_filling_screen() and self._parts_before_zoom is None:

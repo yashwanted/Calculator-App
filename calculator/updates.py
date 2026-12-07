@@ -14,7 +14,12 @@ LATEST_RELEASE_API = (
 RELEASES_PAGE = "https://github.com/yashwanted/Calculator-App/releases/latest"
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60  # Checked at most once a day.
 
-_VERSION_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+# A suffix, as in v1.2.0-hotfix, is allowed and ignored, except one marking a
+# test version, such as v1.2.0-beta: those are never offered.
+_VERSION_RE = re.compile(
+    r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+](?!(?:alpha|beta|rc|pre|dev))[0-9A-Za-z.-]+)?$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
