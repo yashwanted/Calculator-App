@@ -1,6 +1,6 @@
 """Persistent calculation history, stored as JSON in the user's app data folder.
 
-Storage problems are never fatal: a missing or corrupt file means an empty
+Storage problems are never fatal: a missing or unreadable file means an empty
 history, and a failed save leaves the in-memory history working normally.
 
 File format. Version 2 is an object::
@@ -85,6 +85,7 @@ class HistoryStore:
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path is not None else default_history_path()
         self._needs_backup = False
+        self._keep_unreadable = False
         self.entries: list[HistoryEntry] = self._load()
         self._trim()
 
@@ -123,7 +124,8 @@ class HistoryStore:
             return entry
         updated = replace(entry, pinned=pinned)
         self.entries[index] = updated
-        self._trim()
+        # No trimming here: an old entry that is unpinned stays until new
+        # calculations push it out, so unpinning never deletes anything.
         self._save()
         return updated
 
@@ -163,14 +165,23 @@ class HistoryStore:
     def _load(self) -> list[HistoryEntry]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
         except (OSError, ValueError):
+            self._keep_unreadable = True
             return []
         if isinstance(data, list):
             items = data  # Version 1.
             self._needs_backup = bool(data)
-        elif isinstance(data, dict) and isinstance(data.get("entries"), list):
+        elif (
+            isinstance(data, dict)
+            and isinstance(data.get("entries"), list)
+            and _format_version(data) <= FORMAT_VERSION
+        ):
             items = data["entries"]
         else:
+            # Damaged, or written by a newer Calculator: keep it, don't replace it.
+            self._keep_unreadable = True
             return []
         entries = []
         for item in items:
@@ -185,11 +196,27 @@ class HistoryStore:
         temporary_path = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            if self._needs_backup:
-                # Calculator 1.0 can't read the new format, so keep its file.
-                backup = self.path.with_name("history-v1-backup.json")
-                shutil.copyfile(self.path, backup)
-                self._needs_backup = False
+        except OSError:
+            return
+        if self._keep_unreadable:
+            # Move a file this version couldn't read out of the way, so that
+            # saving never destroys it. If that fails, don't save at all.
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            try:
+                if self.path.exists():
+                    os.replace(self.path, self.path.with_name(f"history-unreadable-{stamp}.json"))
+            except OSError:
+                return
+            self._keep_unreadable = False
+        if self._needs_backup:
+            # Calculator 1.0 can't read the new format, so keep its file. A
+            # failed copy (the file was moved, say) mustn't stop saving.
+            try:
+                shutil.copyfile(self.path, self.path.with_name("history-v1-backup.json"))
+            except OSError:
+                pass
+            self._needs_backup = False
+        try:
             payload = json.dumps(
                 {
                     "version": FORMAT_VERSION,
@@ -203,6 +230,8 @@ class HistoryStore:
             )
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
                 file.write(payload)
+                file.flush()
+                os.fsync(file.fileno())  # On disk before it replaces the old file.
             os.replace(temporary_path, self.path)
         except OSError:
             if temporary_path is not None:
@@ -210,6 +239,13 @@ class HistoryStore:
                     os.unlink(temporary_path)
                 except OSError:
                     pass
+
+
+def _format_version(data: dict) -> int:
+    version = data.get("version", FORMAT_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int):
+        return FORMAT_VERSION + 1  # Unknown: treat as newer, and keep the file.
+    return version
 
 
 def _entry_from_json(item: object) -> Optional[HistoryEntry]:

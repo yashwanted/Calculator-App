@@ -220,6 +220,16 @@ def _is_integer(value: Decimal) -> bool:
     return value == value.to_integral_value()
 
 
+def _is_odd_integer(value: Decimal) -> bool:
+    """True for ±1, ±3, ±5…, read from the digits so that a huge value, such
+    as 2^100000000, never has to become a Python int (which could take minutes)."""
+    if not value.is_finite() or not _is_integer(value):
+        return False
+    digits, exponent = value.normalize().as_tuple()[1:]
+    # A positive exponent means trailing zeros, so the number is even.
+    return exponent == 0 and digits[-1] % 2 == 1
+
+
 def power(base: Decimal, exponent: Decimal) -> Decimal:
     """``base`` raised to ``exponent``, for the cases that have a real value."""
     if base.is_zero():
@@ -239,7 +249,7 @@ def root(value: Decimal, degree: Decimal) -> Decimal:
     if degree.is_zero():
         raise DomainError()
     if value < 0:
-        if _is_integer(degree) and int(degree) % 2 == 1:
+        if _is_odd_integer(degree):
             return -root(-value, degree)
         raise DomainError()
     with _context():

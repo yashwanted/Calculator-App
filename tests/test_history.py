@@ -104,8 +104,10 @@ def test_pinned_entries_survive_the_limit(tmp_path, monkeypatch):
     reloaded = HistoryStore(store.path)
     assert reloaded.entries == store.entries
 
-    store.set_pinned(keep, False)  # Unpinned, it is the oldest of four: dropped.
-    assert [entry.result for entry in store.entries] == ["5", "4", "3"]
+    store.set_pinned(keep, False)  # Unpinned, it stays until room is needed.
+    assert [entry.result for entry in store.entries] == ["5", "4", "3", "1"]
+    store.add("6 =", "6", "6")
+    assert [entry.result for entry in store.entries] == ["6", "5", "4"]
 
 
 def test_remove_targets_the_exact_entry_among_duplicates(tmp_path):
@@ -615,3 +617,52 @@ def test_a_long_history_stays_fast(window):
     QTest.keyClicks(window, "2+2=")
     assert time.perf_counter() - start < 0.5
     assert len(window.history_panel.shown_entries()) == 500
+
+
+# --- 1.1.1 fixes ----------------------------------------------------------------
+
+
+def test_unpinning_an_old_entry_keeps_it(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    old = store.set_pinned(store.add("1 + 1 =", "2", "2"), True)
+    for number in range(history.MAX_ENTRIES):
+        store.add(f"{number} + 0 =", str(number), str(number))
+    store.set_pinned(old, False)
+    assert any(entry.expression == "1 + 1 =" for entry in store.entries)
+    # It goes only when a new calculation needs the room.
+    store.add("2 + 2 =", "4", "4")
+    assert not any(entry.expression == "1 + 1 =" for entry in store.entries)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"version": 2, "entries": [{"expression": "1 + 1 =", "result": "2"',
+        '{"version": 3, "entries": [{"expression": "1 =", "result": "1", "value": "1"}]}',
+        '{"version": "two", "entries": []}',
+        '{"unexpected": true}',
+        b"\xff\xfe not text",
+    ],
+)
+def test_an_unreadable_file_is_kept_not_overwritten(tmp_path, content):
+    path = tmp_path / "history.json"
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+    original = path.read_bytes()
+    store = HistoryStore(path)
+    assert store.entries == []
+    store.add("2 + 2 =", "4", "4")
+    kept = list(tmp_path.glob("history-unreadable-*.json"))
+    assert len(kept) == 1 and kept[0].read_bytes() == original
+    assert json.loads(path.read_text(encoding="utf-8"))["entries"][0]["result"] == "4"
+
+
+def test_a_failed_v1_backup_does_not_stop_saving(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text('[{"expression": "1 =", "result": "1", "value": "1"}]', encoding="utf-8")
+    store = HistoryStore(path)
+    path.unlink()  # Moved away while the app was running.
+    store.add("2 + 2 =", "4", "4")
+    assert len(json.loads(path.read_text(encoding="utf-8"))["entries"]) == 2

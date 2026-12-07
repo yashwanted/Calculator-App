@@ -1314,6 +1314,9 @@ class MainWindow(QMainWindow):
         self._compact = on
         self._finish_mode_animation()
         if on:
+            # Put the update notice away first, so the saved size leaves it
+            # out. Leaving compact mode slides it back in, adding its height.
+            self._slide_panel(self.update_banner, False, animate=False)
             self._normal_state = (
                 self.saveGeometry(),
                 self.history_panel.isVisibleTo(self),
@@ -1625,11 +1628,13 @@ class MainWindow(QMainWindow):
     # --- Persistence --------------------------------------------------------
 
     def _save_settings(self) -> None:
+        # A mode switch still sliding would save a half-grown window.
+        self._finish_mode_animation()
         if self._compact and self._normal_state is not None:
             # Save what compact mode put away, so leaving it later restores it.
             geometry, history_open = self._normal_state
         else:
-            geometry = self.saveGeometry()
+            geometry = self._geometry_without_notice()
             history_open = self.history_panel.isVisibleTo(self)
         self.settings.setValue("geometry", geometry)
         self.settings.setValue("historyOpen", history_open)
@@ -1639,6 +1644,16 @@ class MainWindow(QMainWindow):
         self.settings.setValue("viewMode", self._view_mode)
         self.settings.setValue("angleMode", self.engine.angle_mode)
         self.settings.sync()
+
+    def _geometry_without_notice(self) -> QByteArray:
+        """The window's geometry as if the update notice weren't showing. The
+        notice isn't shown at start-up, and adds its own height when it is."""
+        if self.update_banner.isHidden():
+            return self.saveGeometry()
+        self._slide_panel(self.update_banner, False, animate=False)
+        geometry = self.saveGeometry()
+        self._slide_panel(self.update_banner, True, animate=False)
+        return geometry
 
     def closeEvent(self, event: QEvent) -> None:
         self._save_settings()

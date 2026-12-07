@@ -344,3 +344,32 @@ def test_random_scientific_key_mashing_never_raises():
             calculator.press(random.choice(keys))
             assert isinstance(calculator.display, str)
             assert isinstance(calculator.expression, str)
+
+
+# --- 1.1.1 fixes ----------------------------------------------------------------
+
+
+def test_odd_root_of_a_negative_with_a_huge_degree_is_instant():
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(mathfuncs.DomainError):
+        mathfuncs.root(Decimal(-8), Decimal("1.23456789E+99999"))  # Even.
+    assert time.monotonic() - start < 1
+    assert mathfuncs.root(Decimal(-32), Decimal(5)) == -2
+    assert mathfuncs.root(Decimal(-8), Decimal("3.0")) == -2
+
+
+@pytest.mark.parametrize(
+    "text, result, shown",
+    [
+        ("1e99999999999999999999999", False, "5"),  # Refused; nothing changes.
+        ("1e100000", False, "5"),
+        ("1e-99999999999999999999999", True, "0"),  # Too tiny to show: zero.
+        ("1e-100000 + 2", True, "2"),
+    ],
+)
+def test_pasting_out_of_range_numbers_never_crashes(text, result, shown):
+    calculator = press(Calculator(), "5")
+    assert calculator.paste(text) is result
+    assert calculator.display == shown

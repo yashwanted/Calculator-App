@@ -624,3 +624,53 @@ def test_background_task_delivers_results_and_errors_on_the_window_thread(app, t
         ]
     finally:
         window.close()
+
+
+# --- 1.1.1 fixes ----------------------------------------------------------------
+
+
+def test_compact_round_trips_with_the_notice_keep_the_height(window):
+    window.check_for_updates(manual=True)
+    QApplication.processEvents()
+    window._finish_mode_animation()
+    height = window.height()
+    for _ in range(3):
+        window.set_compact(True)
+        window.set_compact(False)
+        QApplication.processEvents()
+        assert banner(window).isVisible()
+        assert window.height() == height
+
+
+def test_saved_size_leaves_out_the_notice(app, tmp_path):
+    first, network = make_window(tmp_path)
+    height = first.height()
+    first.check_for_updates(manual=True)
+    first._finish_mode_animation()
+    assert first.height() > height
+    first.close()
+    second, _ = make_window(tmp_path, network)
+    try:
+        assert second.height() == height
+    finally:
+        second.close()
+
+
+def test_closing_mid_animation_saves_the_finished_size(app, tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    reference, _ = make_window(tmp_path / "a")
+    reference.set_view_mode(ui.VIEW_SCIENTIFIC, animate=False)
+    QApplication.processEvents()
+    expected = reference.height()
+    reference.close()
+
+    first, network = make_window(tmp_path / "b")
+    first.set_view_mode(ui.VIEW_SCIENTIFIC)
+    QTest.qWait(20)  # Part way through the slide.
+    first.close()
+    second, _ = make_window(tmp_path / "b", network)
+    try:
+        assert second.height() == expected
+    finally:
+        second.close()

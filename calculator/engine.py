@@ -306,10 +306,20 @@ def _superscript_tokens(text: str) -> list[Token]:
 
 
 def _number_token(text: str) -> Token:
-    value = Decimal(text)
-    # Reject absurd exponents here, before anything tries to format them.
-    if abs(value.adjusted()) > MAX_EXPONENT:
+    try:
+        value = Decimal(text)
+        magnitude = value.adjusted()
+    except DecimalException:
+        # The exponent is too long even to store: far too large, or tiny.
+        if re.search(r"[eE]-", text):
+            return _num(Decimal(0))
+        raise NumberTooLargeError() from None
+    # Reject absurd exponents here, before anything tries to format them. A
+    # number too tiny to show, like 1e-100000, is simply zero.
+    if magnitude > MAX_EXPONENT:
         raise NumberTooLargeError()
+    if magnitude < -MAX_EXPONENT:
+        return _num(Decimal(0))
     return _num(value)
 
 
