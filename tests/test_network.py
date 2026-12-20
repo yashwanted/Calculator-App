@@ -123,7 +123,7 @@ def test_description_says_when_rates_are_old_or_missing():
         "Rates from 13 November 2026, European Central Bank"
     )
     assert rates.describe(current, date(2026, 11, 30)) == (
-        "Rates from 13 November 2026 may be out of date"
+        "Rates from 13 November 2026 (17 days old) may be out of date"
     )
     assert "No exchange rates yet" in rates.describe(None)
 
@@ -334,6 +334,12 @@ def result(window):
 
 
 def note(window):
+    """The full note: where and when the rates are from (also the tooltip)."""
+    return window.convert_panel.note_label.toolTip()
+
+
+def note_line(window):
+    """The note as shown, which leads with the rate when there is one."""
     return window.convert_panel.note_label.text()
 
 
@@ -362,6 +368,8 @@ def test_refresh_downloads_caches_and_converts(window, tmp_path):
     assert window.network.rates_calls == 1
     assert result(window) == "= 80.00 EUR"
     assert note(window) == "Rates from 13 November 2026, European Central Bank"
+    assert note_line(window) == "1 USD = 0.8 EUR · ECB, 13 Nov 2026"
+    assert window.convert_panel.note_label.styleSheet() == ""  # Not a warning.
     assert window.expression_label.text() == "Exchange rates updated"
     assert (tmp_path / "rates.json").exists()
     assert (panel.source.key, panel.target.key) == ("USD", "EUR")
@@ -414,7 +422,28 @@ def test_old_rates_are_flagged(window, monkeypatch):
     window.network.rates = fake_rates("2026-01-05")
     to_currency(window)
     window.refresh_rates()
-    assert note(window) == "Rates from 5 January 2026 may be out of date"
+    assert note(window) == "Rates from 5 January 2026 (313 days old) may be out of date"
+    assert note_line(window) == "1 USD = 0.8 EUR · 313 days old"
+    assert window.theme.error in window.convert_panel.note_label.styleSheet()
+
+
+def test_rate_line_follows_the_units(window):
+    panel = to_currency(window)
+    window.refresh_rates()
+    panel.swap()
+    assert note_line(window) == "1 EUR = 1.25 USD · ECB, 13 Nov 2026"
+    window.set_number_format("dot-comma")
+    panel.set_units("EUR", "GBP")
+    assert note_line(window) == "1 EUR = 0,8 GBP · ECB, 13 Nov 2026"
+    panel.set_category("length")
+    assert note_line(window) == panel.category.note  # Only currency has a rate.
+
+
+def test_one_day_old_is_singular():
+    current = fake_rates("2026-11-13")
+    assert rates.short_description(current, date(2026, 11, 14)) == "ECB, 13 Nov 2026"
+    assert rates.short_description(current, date(2026, 11, 19)) == "6 days old"
+    assert rates._days(1) == "1 day old"
 
 
 def test_currency_follows_the_number_format_and_copies_plainly(window):

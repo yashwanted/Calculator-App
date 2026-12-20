@@ -7,7 +7,7 @@ This panel sits between the display and the keypad and shows the other side.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, Signal
@@ -33,6 +33,8 @@ from .units import Category, ConversionError, Unit
 from .widgets import FitLabel
 
 CONVERT_PANEL_HEIGHT = 150
+RECENT_UNITS = 5  # Units listed first in the picker, per category.
+RATE_DIGITS = 5  # Significant digits of the exchange rate on the note line.
 _UNIT_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
@@ -45,6 +47,7 @@ class UnitPicker(QFrame):
         super().__init__(parent, Qt.WindowType.Popup)
         self.setObjectName("unitPicker")
         self._units: tuple[Unit, ...] = ()
+        self._recent: list[Unit] = []
         self.search = QLineEdit()
         self.search.setObjectName("unitSearch")
         self.search.setPlaceholderText("Search units")
@@ -68,34 +71,81 @@ class UnitPicker(QFrame):
         layout.addWidget(self.search)
         layout.addWidget(self.list)
 
-    def open_for(self, all_units: tuple[Unit, ...], current: Unit, below: QWidget) -> None:
-        """Show the picker under ``below``, with ``current`` highlighted."""
-        self.set_units(all_units, current)
+    def open_for(
+        self,
+        all_units: tuple[Unit, ...],
+        current: Unit,
+        below: QWidget,
+        recent: Optional[list[Unit]] = None,
+    ) -> None:
+        """Show the picker under ``below``, with ``current`` highlighted and
+        the ``recent`` units listed first."""
+        self.set_units(all_units, current, recent)
         self.resize(max(260, below.width()), 300)
         self.move(below.mapToGlobal(QPoint(0, below.height() + 4)))
         self.show()
         self.search.setFocus(Qt.FocusReason.PopupFocusReason)
 
-    def set_units(self, all_units: tuple[Unit, ...], current: Optional[Unit]) -> None:
+    def set_units(
+        self,
+        all_units: tuple[Unit, ...],
+        current: Optional[Unit],
+        recent: Optional[list[Unit]] = None,
+    ) -> None:
         self._units = all_units
+        self._recent = [unit for unit in recent or [] if unit in all_units]
         self.search.clear()
         self._filter("")
         if current is not None:
             for row in range(self.list.count()):
                 if self.list.item(row).data(_UNIT_ROLE) is current:
                     self.list.setCurrentRow(row)
+                    break
 
     def shown_units(self) -> list[Unit]:
-        return [self.list.item(row).data(_UNIT_ROLE) for row in range(self.list.count())]
+        """The units listed, in order, without the headings."""
+        found = (self.list.item(row).data(_UNIT_ROLE) for row in range(self.list.count()))
+        return [unit for unit in found if unit is not None]
+
+    def headings(self) -> list[str]:
+        return [
+            self.list.item(row).text()
+            for row in range(self.list.count())
+            if self.list.item(row).data(_UNIT_ROLE) is None
+        ]
 
     def _filter(self, text: str) -> None:
         self.list.clear()
-        for unit in units.search(self._units, text):
-            item = QListWidgetItem(unit.label)
-            item.setData(_UNIT_ROLE, unit)
-            self.list.addItem(item)
-        if self.list.count():
-            self.list.setCurrentRow(0)
+        found = units.search(self._units, text)
+        if self._recent and not text.strip():
+            # The units used lately come first; all of them follow as usual.
+            self._add_heading("Recent")
+            for unit in self._recent:
+                self._add_unit(unit)
+            self._add_heading("All units")
+        for unit in found:
+            self._add_unit(unit)
+        self._step(0, 1)
+
+    def _add_unit(self, unit: Unit) -> None:
+        item = QListWidgetItem(unit.label)
+        item.setData(_UNIT_ROLE, unit)
+        self.list.addItem(item)
+
+    def _add_heading(self, text: str) -> None:
+        item = QListWidgetItem(text)
+        item.setFlags(Qt.ItemFlag.NoItemFlags)  # Not selectable.
+        item.setFont(ui_font(11, QFont.Weight.DemiBold))
+        self.list.addItem(item)
+
+    def _step(self, row: int, step: int) -> None:
+        """Select the first unit at or after ``row`` going in ``step``'s
+        direction, passing over headings. Stays put if there is none."""
+        while 0 <= row < self.list.count():
+            if self.list.item(row).data(_UNIT_ROLE) is not None:
+                self.list.setCurrentRow(row)
+                return
+            row += step
 
     def _choose(self, item: Optional[QListWidgetItem]) -> None:
         if item is not None:
@@ -108,9 +158,7 @@ class UnitPicker(QFrame):
             key = event.key()
             if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
                 step = 1 if key == Qt.Key.Key_Down else -1
-                row = self.list.currentRow() + step
-                if 0 <= row < self.list.count():
-                    self.list.setCurrentRow(row)
+                self._step(self.list.currentRow() + step, step)
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self._choose(self.list.currentItem())
@@ -141,6 +189,12 @@ class ConvertPanel(QWidget):
         self.target: Unit = self.category.unit(self.category.default_to)
         # The last pair of units used in each category: {key: (from, to)}.
         self.pairs: dict[str, tuple[str, str]] = {}
+        # Units picked lately in each category, newest first: {key: [unit keys]}.
+        self.recent: dict[str, list[str]] = {}
+        # Set by the window for currency: a short source to show after the
+        # rate, and whether the rates may be out of date.
+        self._note_short: Optional[str] = None
+        self._note_warning = False
         # True while the units shown stand in for saved ones that are missing,
         # such as a currency without rates yet. They are then not saved.
         self.substituted = False
@@ -180,6 +234,9 @@ class ConvertPanel(QWidget):
         self.note_label = QLabel()
         self.note_label.setObjectName("convertNote")
         self.note_label.setFont(ui_font(11))
+        # Long text is cut off rather than widening the window; the tooltip
+        # always holds all of it.
+        self.note_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.refresh_button = self._button("convertLink", "Refresh currency rates")
         self.refresh_button.setText("Refresh")
         self.refresh_button.clicked.connect(self.refresh_requested)
@@ -229,6 +286,7 @@ class ConvertPanel(QWidget):
 
     def apply_theme(self, theme: Theme) -> None:
         self._theme = theme
+        self._update_note()
         self._update_result()
 
     # --- Choosing what to convert ---------------------------------------------
@@ -312,9 +370,19 @@ class ConvertPanel(QWidget):
         self._picking_source = source
         button = self.source_button if source else self.target_button
         current = self.source if source else self.target
-        self.picker.open_for(self.category.units, current, button)
+        self.picker.open_for(self.category.units, current, button, self.recent_units())
+
+    def recent_units(self) -> list[Unit]:
+        """This category's recently picked units that still exist."""
+        found = (self.category.unit(key) for key in self.recent.get(self.category.key, []))
+        return [unit for unit in found if unit is not None]
+
+    def _remember_unit(self, unit: Unit) -> None:
+        keys = [key for key in self.recent.get(self.category.key, []) if key != unit.key]
+        self.recent[self.category.key] = [unit.key, *keys][:RECENT_UNITS]
 
     def _unit_chosen(self, unit: Unit) -> None:
+        self._remember_unit(unit)
         other = self.target if self._picking_source else self.source
         if unit is other:
             self.swap()  # Picking the other side's unit swaps the two.
@@ -333,11 +401,35 @@ class ConvertPanel(QWidget):
         self.value = value
         self._update_result()
 
-    def set_note(self, text: Optional[str], can_refresh: bool = False) -> None:
-        """Replace the category's note, for the currency rates' date and source."""
+    def set_note(
+        self,
+        text: Optional[str],
+        can_refresh: bool = False,
+        short: Optional[str] = None,
+        warning: bool = False,
+    ) -> None:
+        """Replace the category's note, for the currency rates' date and source.
+        With ``short``, the note shows the rate in use followed by it, and the
+        full text moves to the tooltip. ``warning`` shows it in the error colour."""
         self._note_override = text
+        self._note_short = short
+        self._note_warning = warning
         self.refresh_button.setVisible(can_refresh)
         self._update_note()
+
+    def rate(self) -> Optional[Decimal]:
+        """For currency: how many of the target one of the source buys,
+        rounded for the note line. None for other categories."""
+        if (
+            self._note_short is None
+            or self.category.key in self.unavailable
+            or self.source is self.target
+        ):
+            return None
+        with localcontext(Context(prec=60)):
+            exact = self.source.factor / self.target.factor
+        with localcontext(Context(prec=RATE_DIGITS)):
+            return (+exact).normalize()
 
     def source_text(self) -> str:
         """The value being converted with its unit: ``5 mi``."""
@@ -372,8 +464,20 @@ class ConvertPanel(QWidget):
 
     def _update_note(self) -> None:
         text = self._note_override if self._note_override is not None else self.category.note
+        full = text
+        rate = self.rate()
+        if rate is not None:
+            shown_rate = self.format_value(rate, None)
+            text = (
+                f"1 {self.source.symbol} = {shown_rate} {self.target.symbol}"
+                f" · {self._note_short}"
+            )
         self.note_label.setText(text)
-        self.note_label.setToolTip(text)
+        self.note_label.setToolTip(full)
+        self.note_label.setAccessibleName(text if rate is None else f"{text}. {full}")
+        self.note_label.setStyleSheet(
+            f"color: {self._theme.error};" if self._note_warning else ""
+        )
 
     def _update_result(self) -> None:
         self.result = None

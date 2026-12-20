@@ -103,7 +103,13 @@ class OnlineMixin:
         elif self._rates_busy:
             panel.set_note("Downloading exchange rates…")
         else:
-            panel.set_note(rates.describe(self.rates_store.rates), can_refresh=True)
+            current = self.rates_store.rates
+            panel.set_note(
+                rates.describe(current),
+                can_refresh=True,
+                short=None if current is None else rates.short_description(current),
+                warning=rates.is_stale(current),
+            )
 
     def refresh_rates(self, manual: bool = False) -> None:
         """Download the latest rates in the background.

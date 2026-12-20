@@ -292,6 +292,68 @@ def test_unit_picker_searches_and_chooses(converting):
     assert not picker.isVisible() and panel.source.key == "mi"  # Escape cancels.
 
 
+def pick(panel, source, key):
+    panel.choose_unit(source=source)
+    panel.picker.chosen.emit(panel.category.unit(key))
+
+
+def test_recent_units_come_first_in_the_picker(converting):
+    panel = converting.convert_panel
+    panel.choose_unit(source=False)
+    assert panel.picker.headings() == []  # Nothing picked yet.
+    panel.picker.hide()
+    pick(panel, False, "ft")
+    pick(panel, True, "cm")
+    panel.choose_unit(source=False)
+    picker = panel.picker
+    assert picker.headings() == ["Recent", "All units"]
+    keys = [unit.key for unit in picker.shown_units()]
+    assert keys[:2] == ["cm", "ft"]  # Newest first, from either side.
+    assert keys[2:] == [unit.key for unit in panel.category.units]
+    assert picker.list.currentItem().data(Qt.ItemDataRole.UserRole + 1).key == "ft"
+    QTest.keyClicks(picker.search, "f")
+    assert picker.headings() == []  # Searching lists plain matches.
+    picker.hide()
+
+
+def test_at_most_five_recent_units_per_category(converting):
+    panel = converting.convert_panel
+    for key in ("ft", "cm", "km", "in", "yd", "m"):
+        pick(panel, False, key)
+    assert panel.recent["length"] == ["m", "yd", "in", "km", "cm"]
+    pick(panel, False, "km")  # Picking one again moves it to the front.
+    assert panel.recent["length"] == ["km", "m", "yd", "in", "cm"]
+    panel.set_category("mass")
+    assert panel.recent_units() == []
+
+
+def test_recent_units_skip_ones_that_no_longer_exist(converting):
+    panel = converting.convert_panel
+    panel.recent["length"] = ["gone", "ft"]
+    assert [unit.key for unit in panel.recent_units()] == ["ft"]
+
+
+def test_arrow_keys_pass_over_the_headings(converting):
+    panel = converting.convert_panel
+    pick(panel, False, "ft")
+    panel.choose_unit(source=True)
+    picker = panel.picker
+    picker.list.setCurrentRow(1)  # The one recent unit, under its heading.
+    QTest.keyClick(picker.search, Qt.Key.Key_Up)
+    assert picker.list.currentRow() == 1  # No unit above it to move to.
+    QTest.keyClick(picker.search, Qt.Key.Key_Down)
+    assert picker.list.currentRow() == 3  # Over the "All units" heading.
+    picker.hide()
+
+
+def test_recent_units_are_kept_between_launches(converting, tmp_path):
+    pick(converting.convert_panel, False, "ft")
+    converting.settings.sync()
+    second = make_window(tmp_path)
+    assert second.convert_panel.recent == {"length": ["ft"]}
+    second.close()
+
+
 def test_picking_the_other_sides_unit_swaps_them(converting):
     panel = converting.convert_panel
     panel.choose_unit(source=True)

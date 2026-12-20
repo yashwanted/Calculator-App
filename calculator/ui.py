@@ -48,6 +48,7 @@ from .engine import (
 )
 from . import history as history_module
 from . import numfmt, rates, updates
+from .convert_panel import RECENT_UNITS
 from .history import KIND_CALCULATION, KIND_CONVERSION, HistoryEntry, HistoryStore
 from .history_panel import HISTORY_PANEL_WIDTH
 from .icon import make_app_icon
@@ -244,6 +245,14 @@ class MainWindow(
             for key, pair in saved.items():
                 if isinstance(pair, list) and len(pair) == 2:
                     panel.pairs[str(key)] = (str(pair[0]), str(pair[1]))
+        try:
+            recent = json.loads(str(self.settings.value("convertRecent", "{}")))
+        except ValueError:
+            recent = {}
+        if isinstance(recent, dict):
+            for key, unit_keys in recent.items():
+                if isinstance(unit_keys, list):
+                    panel.recent[str(key)] = [str(unit) for unit in unit_keys][:RECENT_UNITS]
         saved_category = self.settings.value("convertCategory", panel.category.key)
         panel.set_category(saved_category, notify=False, remember=False)
         if panel.category.key != saved_category:
@@ -256,6 +265,7 @@ class MainWindow(
             panel.pairs[panel.category.key] = (panel.source.key, panel.target.key)
         self.settings.setValue("convertCategory", panel.category.key)
         self.settings.setValue("convertPairs", json.dumps(panel.pairs))
+        self.settings.setValue("convertRecent", json.dumps(panel.recent))
         self._sync_currency_note()
         if panel.category.key == rates.CATEGORY_KEY:
             self._refresh_rates_if_due()

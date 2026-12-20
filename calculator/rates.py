@@ -27,6 +27,7 @@ from .units import Category, Unit
 
 RATES_URL = "https://api.frankfurter.dev/v1/latest?base=EUR"
 SOURCE_NAME = "European Central Bank"
+SOURCE_SHORT_NAME = "ECB"
 CATEGORY_KEY = "currency"
 # Downloaded at most once a day.
 REFRESH_INTERVAL_SECONDS = 24 * 60 * 60
@@ -134,16 +135,37 @@ def needs_refresh(rates: Optional[Rates], now: Optional[float] = None) -> bool:
     return not 0 <= now - rates.fetched < REFRESH_INTERVAL_SECONDS
 
 
+def age_in_days(rates: Rates, today: Optional[date] = None) -> int:
+    """How many days ago the bank published the rates."""
+    return ((today or date.today()) - rates.day).days
+
+
+def is_stale(rates: Optional[Rates], today: Optional[date] = None) -> bool:
+    """True when there are no rates, or they may be out of date."""
+    return rates is None or age_in_days(rates, today) > STALE_AFTER_DAYS
+
+
+def _days(count: int) -> str:
+    return f"{count} day{'' if count == 1 else 's'} old"
+
+
 def describe(rates: Optional[Rates], today: Optional[date] = None) -> str:
     """The line shown under a currency conversion: date, source, and a plain
     warning when the rates are old or missing."""
     if rates is None:
         return "No exchange rates yet. Press Refresh while online."
-    today = today or date.today()
     day = f"{rates.day.day} {rates.day:%B %Y}"
-    if (today - rates.day).days > STALE_AFTER_DAYS:
-        return f"Rates from {day} may be out of date"
+    if is_stale(rates, today):
+        return f"Rates from {day} ({_days(age_in_days(rates, today))}) may be out of date"
     return f"Rates from {day}, {SOURCE_NAME}"
+
+
+def short_description(rates: Rates, today: Optional[date] = None) -> str:
+    """Where and when the rates are from, short enough to share a line with
+    the rate itself: "ECB, 13 Nov 2026", or their age when out of date."""
+    if is_stale(rates, today):
+        return _days(age_in_days(rates, today))
+    return f"{SOURCE_SHORT_NAME}, {rates.day.day} {rates.day:%b %Y}"
 
 
 def category(rates: Optional[Rates]) -> Category:
