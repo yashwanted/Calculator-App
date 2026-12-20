@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Optional
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -44,6 +44,7 @@ from .theme import (
     ui_font,
 )
 
+SETTLE_LIFT_PIXELS = 8  # How far a new result rises as it settles.
 KEY_FLASH_MS = 110  # How long a button lights up for a keyboard press.
 
 
@@ -480,6 +481,10 @@ class FitLabel(QWidget):
         self._min_pixels = min_pixels
         self._weight = weight
         self._height_ratio = height_ratio
+        # 1 when at rest. ``settle`` runs it from 0: the text fades in while
+        # rising the last few pixels into place.
+        self._settle = _Tween(self, self.update)
+        self._settle.value = 1.0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_text(self, text: str) -> None:
@@ -489,6 +494,16 @@ class FitLabel(QWidget):
 
     def text(self) -> str:
         return self._text
+
+    def settle(self, duration_ms: int) -> None:
+        """Bring the current text in with a short fade and lift, as a new
+        result arrives. Under Reduce Motion it simply appears."""
+        self._settle.value = 0.0
+        self._settle.to(1.0, duration_ms)
+
+    @property
+    def settling(self) -> bool:
+        return self._settle.value < 1.0
 
     def set_color(self, color: str) -> None:
         self._color = QColor(color)
@@ -522,8 +537,59 @@ class FitLabel(QWidget):
             text = metrics.elidedText(text, Qt.TextElideMode.ElideLeft, self.width())
         painter.setFont(font)
         painter.setPen(self._color)
+        rest = self._settle.value
+        if rest < 1.0:
+            painter.setOpacity(0.25 + 0.75 * rest)
+            painter.translate(0, (1.0 - rest) * SETTLE_LIFT_PIXELS)
         painter.drawText(
             QRectF(self.rect()),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             text,
         )
+
+
+class RevealBox(QWidget):
+    """Holds a fixed-width panel and shows as much of it as ``reveal`` allows,
+    from its left edge. A panel can then slide into view without its contents
+    being squeezed. The box takes no room while the panel is hidden, and
+    follows the panel's width when it changes."""
+
+    def __init__(self, child: QWidget):
+        super().__init__()
+        self.child = child
+        self._reveal: Optional[int] = None  # None: all of the panel.
+        child.setParent(self)
+        child.installEventFilter(self)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self._sync()
+
+    def set_reveal(self, width: Optional[int]) -> None:
+        """Show this many pixels of the panel, or None for all of it."""
+        self._reveal = width
+        self._sync()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.child.minimumSizeHint().height())
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.child and event.type() in (
+            QEvent.Type.Show,
+            QEvent.Type.Hide,
+            QEvent.Type.Resize,
+        ):
+            self._sync()
+        return False
+
+    def resizeEvent(self, event) -> None:
+        self.child.setGeometry(0, 0, self.child.width(), self.height())
+        super().resizeEvent(event)
+
+    def _sync(self) -> None:
+        full = self.child.width()
+        if self.child.isHidden():
+            shown = 0
+        else:
+            shown = full if self._reveal is None else max(0, min(self._reveal, full))
+        if self.width() != shown or self.minimumWidth() != shown:
+            self.setFixedWidth(shown)
+        self.child.setGeometry(0, 0, full, self.height())

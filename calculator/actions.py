@@ -31,6 +31,7 @@ from .keys import (
     engine_key_for_event,
 )
 from .window_constants import (
+    RESULT_SETTLE_MS,
     TRANSIENT_MESSAGE_MS,
     VIEW_CONVERT,
     MAX_UNDO,
@@ -102,6 +103,7 @@ class ActionsMixin:
                 self.history_panel.forget_undo()
                 self.history_panel.refresh()
                 self.announce(entry.result.replace("-", "−"))
+                self.value_label.settle(RESULT_SETTLE_MS)
             elif self.engine.error is not None:
                 self.announce(self.engine.display)
         except Exception:  # A bug must never take down the whole app.
@@ -167,7 +169,9 @@ class ActionsMixin:
                 self.buttons["angle"].flash()
                 return
             if event.key() == Qt.Key.Key_H:
-                self._set_history_open(not self.history_panel.isVisible())
+                self._set_history_open(
+                    not self.history_panel.isVisible(), animate=True
+                )
                 return
             if event.key() == Qt.Key.Key_T:
                 self._cycle_theme_mode()

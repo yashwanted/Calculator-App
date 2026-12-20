@@ -61,6 +61,7 @@ from .theme import (
 from .widgets import CalcButton
 
 from .window_constants import (
+    RESULT_SETTLE_MS,
     VALUE_TEXT_PIXELS,
     ERROR_TEXT_PIXELS,
     VIEW_STANDARD,
@@ -81,6 +82,7 @@ __all__ = [
     "INVALID_INPUT_MESSAGE",
     "MODE_ANIMATION_MS",
     "PROJECT_URL",
+    "RESULT_SETTLE_MS",
     "TOO_LONG_MESSAGE",
     "VIEW_CONVERT",
     "VIEW_SCIENTIFIC",

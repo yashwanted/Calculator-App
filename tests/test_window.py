@@ -17,7 +17,7 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from calculator import ui  # noqa: E402
+from calculator import motion, ui  # noqa: E402
 from calculator.history import HistoryStore  # noqa: E402
 from calculator.history_panel import HISTORY_PANEL_WIDTH  # noqa: E402
 from calculator.keys import engine_key_for_event  # noqa: E402
@@ -199,12 +199,54 @@ def test_history_panel_widens_the_window_rather_than_squeezing_the_keypad(window
     window._set_history_open(False)
     width = window.width()
     QTest.keyClick(window, Qt.Key.Key_H)
+    QTest.qWait(ui.MODE_ANIMATION_MS + 150)  # H slides the panel in.
     assert window.history_panel.isVisible()
     assert window.width() == width + HISTORY_PANEL_WIDTH
     assert window.history_button.isChecked() and window.history_action.isChecked()
     QTest.keyClick(window, Qt.Key.Key_H)
+    QTest.qWait(ui.MODE_ANIMATION_MS + 150)
     assert not window.history_panel.isVisible()
     assert window.width() == width
+
+
+def test_history_slides_in_without_squeezing_the_keypad_or_the_list(window):
+    window._set_history_open(False)
+    width, key_width = window.width(), window.buttons["7"].width()
+    window._set_history_open(True, animate=True)
+    widths = []
+    for _ in range((ui.MODE_ANIMATION_MS + 100) // 4):
+        QTest.qWait(4)
+        widths.append(window.width())
+        assert abs(window.buttons["7"].width() - key_width) <= 1
+        # The panel keeps its full width; the box around it shows part of it.
+        assert window.history_panel.width() == HISTORY_PANEL_WIDTH
+    assert any(width < w < width + HISTORY_PANEL_WIDTH for w in widths)
+    assert widths == sorted(widths)
+    assert window.width() == width + HISTORY_PANEL_WIDTH
+    window._set_history_open(False, animate=True)
+    for _ in range((ui.MODE_ANIMATION_MS + 100) // 4):
+        QTest.qWait(4)
+        assert abs(window.buttons["7"].width() - key_width) <= 1
+    assert not window.history_panel.isVisible() and window.width() == width
+
+
+def test_history_opens_at_once_with_reduce_motion(window, monkeypatch):
+    monkeypatch.setattr(motion, "reduced_motion", lambda: True)
+    window._set_history_open(False)
+    width = window.width()
+    window._set_history_open(True, animate=True)
+    assert window._mode_animation is None
+    assert window.width() == width + HISTORY_PANEL_WIDTH
+
+
+def test_closing_mid_slide_saves_the_final_size(window):
+    window._set_history_open(False)
+    width = window.width()
+    window._set_history_open(True, animate=True)
+    QTest.qWait(ui.MODE_ANIMATION_MS // 3)
+    window.close()
+    assert window.settings.value("historyOpen", type=bool)
+    assert window.width() == width + HISTORY_PANEL_WIDTH
 
 
 # --- Themes ------------------------------------------------------------------

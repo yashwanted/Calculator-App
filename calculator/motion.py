@@ -171,6 +171,60 @@ class MotionMixin:
         self._mode_animation = (animation, finish)
         animation.start()
 
+    def _set_history_open(self, is_open: bool, animate: bool = False) -> None:
+        """Show or hide the panel, widening the window rather than the keypad.
+        Animated, the panel slides in from the right at its full width."""
+        if is_open and self._compact:
+            self.set_compact(False)  # The panel doesn't fit in compact mode.
+        self._finish_mode_animation()
+        panel = self.history_panel
+        if is_open == panel.isVisible():
+            self._sync_history_controls()
+            return
+        can_resize = not (self.isMaximized() or self.isFullScreen())
+        # Measure first: showing the panel can itself grow the window to fit.
+        full = panel.width()
+        start, target = (0, full) if is_open else (full, 0)
+        base_width = self.width() - start  # The window without the panel.
+        box = self._history_box
+
+        def place(offset: int) -> None:
+            box.set_reveal(offset)
+            if can_resize:
+                # The new minimum width must hold first, or a closing panel
+                # can't shrink the window until the next frame.
+                self.centralWidget().layout().activate()
+                self.layout().activate()
+                self.resize(base_width + offset, self.height())
+
+        def finish() -> None:
+            panel.setVisible(is_open)
+            box.set_reveal(None)
+            if can_resize:
+                # Both layouts must recalculate, or the old minimum still holds.
+                self.centralWidget().layout().activate()
+                self.layout().activate()
+                self.resize(base_width + target, self.height())
+            self._sync_history_controls()
+
+        if not animate or not can_resize or reduced_motion() or not self.isVisible():
+            finish()
+            return
+        if is_open:
+            box.set_reveal(0)
+            panel.setVisible(True)
+        self.history_button.setChecked(is_open)
+        self.history_action.setChecked(is_open)
+        animation = QVariantAnimation(self)
+        animation.setDuration(MODE_ANIMATION_MS)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(float(start))
+        animation.setEndValue(float(target))
+        animation.valueChanged.connect(lambda value: place(round(float(value))))
+        animation.finished.connect(self._finish_mode_animation)
+        self._mode_animation = (animation, finish)
+        animation.start()
+
     def _share_height_with_rows(self, shown: bool) -> None:
         """Give the keys a larger share of spare height while the rows show,
         so that the display keeps the same share as in Standard mode."""

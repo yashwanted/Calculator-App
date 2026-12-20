@@ -85,7 +85,9 @@ class MenusMixin:
         self.history_action = QAction("Show History", self)
         self.history_action.setCheckable(True)
         self.history_action.setShortcut(QKeySequence("Ctrl+Y"))
-        self.history_action.triggered.connect(self._set_history_open)
+        self.history_action.triggered.connect(
+            lambda checked: self._set_history_open(checked, animate=True)
+        )
         view.addAction(self.history_action)
 
         view.addSeparator()

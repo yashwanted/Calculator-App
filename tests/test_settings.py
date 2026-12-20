@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from calculator import actions, numfmt, ui  # noqa: E402
+from calculator import actions, numfmt, ui, widgets  # noqa: E402
 from calculator.engine import DEGREES, RADIANS, Calculator, format_number  # noqa: E402
 from calculator.history import HistoryStore  # noqa: E402
 
@@ -590,3 +590,18 @@ def test_answer_setting_is_saved_and_reset(window, tmp_path):
     window._settings_window.reset_button.click()
     assert window.live_answer and checkbox.isChecked()
     assert preview(window) == "= 5"
+
+
+def test_a_new_result_settles_into_place(window):
+    type_text(window, "2+3")
+    assert not window.value_label.settling  # Typing doesn't animate.
+    type_text(window, "=")
+    assert window.value_label.settling
+    QTest.qWait(ui.RESULT_SETTLE_MS + 150)
+    assert not window.value_label.settling and value(window) == "5"
+
+
+def test_result_appears_at_once_with_reduce_motion(window, monkeypatch):
+    monkeypatch.setattr(widgets, "reduced_motion", lambda: True)
+    type_text(window, "2+3=")
+    assert not window.value_label.settling and value(window) == "5"

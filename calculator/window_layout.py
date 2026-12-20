@@ -46,7 +46,7 @@ from .theme import (
     high_contrast,
     ui_font,
 )
-from .widgets import CalcButton, FitLabel, IconButton, SegmentedControl
+from .widgets import CalcButton, FitLabel, IconButton, RevealBox, SegmentedControl
 from .window_constants import (
     PREVIEW_HEIGHT,
     PREVIEW_TEXT_PIXELS,
@@ -140,7 +140,9 @@ class LayoutMixin:
         self.history_panel.undo_offered.connect(
             lambda: self._undo_stack.append(("history", None))
         )
-        root.addWidget(self.history_panel)
+        # Inside a box that clips it, so it can slide in at full width.
+        self._history_box = RevealBox(self.history_panel)
+        root.addWidget(self._history_box)
 
     def _build_toolbar(self) -> QWidget:
         self.theme_button = IconButton(MODE_SYSTEM)
@@ -162,7 +164,9 @@ class LayoutMixin:
         self.history_button.setAccessibleName("History")
         self.history_button.setCheckable(True)
         self.history_button.setToolTip("Show or hide history  (H)")
-        self.history_button.clicked.connect(self._set_history_open)
+        self.history_button.clicked.connect(
+            lambda checked: self._set_history_open(checked, animate=True)
+        )
 
         container = QWidget()
         toolbar = QHBoxLayout(container)
@@ -300,26 +304,6 @@ class LayoutMixin:
             self.centralWidget().layout().activate()
             self.layout().activate()
             self.setGeometry(geometry)
-
-    def _set_history_open(self, is_open: bool) -> None:
-        """Show or hide the panel, widening the window rather than the keypad."""
-        if is_open and self._compact:
-            self.set_compact(False)  # The panel doesn't fit in compact mode.
-        if is_open == self.history_panel.isVisible():
-            self._sync_history_controls()
-            return
-        can_resize = not (self.isMaximized() or self.isFullScreen())
-        # Measure first: showing the panel can itself grow the window to fit.
-        panel_width = self.history_panel.width()
-        delta = panel_width if is_open else -panel_width
-        target_width = self.width() + delta
-        self.history_panel.setVisible(is_open)
-        if can_resize:
-            # Both layouts must recalculate, or the old minimum width still holds.
-            self.centralWidget().layout().activate()
-            self.layout().activate()
-            self.resize(target_width, self.height())
-        self._sync_history_controls()
 
     def _sync_history_controls(self) -> None:
         is_open = self.history_panel.isVisibleTo(self)

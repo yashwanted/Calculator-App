@@ -20,6 +20,7 @@ VIEW_LABELS = {
 # Height of the scientific rows before the window has been laid out.
 DEFAULT_SCIENTIFIC_HEIGHT = 116
 MODE_ANIMATION_MS = 180
+RESULT_SETTLE_MS = 160  # A new result fading and rising into place.
 ROWS_GAP = 8  # The spacing between the scientific rows and the keypad.
 MAX_UNDO = 200  # Steps of Undo kept.
 COMPACT_SIZE = QSize(300, 430)
