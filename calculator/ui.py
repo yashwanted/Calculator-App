@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QMainWindow,
+    QWidget,
 )
 
 from . import __version__
@@ -138,10 +139,14 @@ class MainWindow(
         self._scientific_keys: list[tuple[CalcButton, ScientificKey]] = []
         # A mode switch in progress: (the animation, what to do when it ends).
         self._mode_animation: Optional[tuple[QVariantAnimation, object]] = None
+        # For each open panel: the window's height before and after it opened.
+        self._heights_around_panels: dict[QWidget, tuple[int, int]] = {}
         self.number_format = numfmt.format_for(self.settings.value("numberFormat", ""))
         self.always_on_top = self.settings.value("alwaysOnTop", False, type=bool)
         self.auto_updates = self.settings.value("checkUpdates", True, type=bool)
         self.auto_rates = self.settings.value("downloadRates", True, type=bool)
+        # Whether the answer so far shows, in grey, while typing.
+        self.live_answer = self.settings.value("liveAnswer", True, type=bool)
         self._compact = False
         # What compact mode put away: (geometry, history open).
         self._normal_state: Optional[tuple[QByteArray, bool]] = None
@@ -339,6 +344,8 @@ class MainWindow(
             self.theme.accent if self._expression_message else self.theme.muted
         )
 
+        self._refresh_preview()
+
         self.memory_indicator.setVisible(engine.has_memory)
         memory = self._localized(engine.memory_display).replace("-", "−")
         self.memory_indicator.setToolTip(f"Memory: {memory}")
@@ -352,6 +359,25 @@ class MainWindow(
             self.settings.setValue(
                 "memory", "" if engine.memory is None else str(engine.memory)
             )
+
+    def _refresh_preview(self) -> None:
+        """The grey answer under the display: what "=" would give so far.
+        Not in Convert, which shows its own result, nor during a message."""
+        preview = None
+        if (
+            self.live_answer
+            and self._view_mode != VIEW_CONVERT
+            and self._value_message is None
+        ):
+            preview = self.engine.preview_value()
+        if preview is None:
+            text = ""
+        else:
+            shown = format_number(preview, self.engine.decimal_places)
+            text = "= " + self._localized(shown).replace("-", "−")
+        self.preview_label.set_text(text)
+        self.preview_label.set_color(self.theme.muted)
+        self.preview_label.setAccessibleName(f"Answer so far {text[2:]}" if text else "")
 
     # --- Number format ------------------------------------------------------
 
@@ -441,6 +467,13 @@ class MainWindow(
             self.show()  # Changing a window flag hides the window.
         self._sync_settings_window()
 
+    def set_live_answer(self, on: bool) -> None:
+        self.live_answer = bool(on)
+        self.settings.setValue("liveAnswer", self.live_answer)
+        self.preview_label.setVisible(self.live_answer)
+        self._refresh()
+        self._sync_settings_window()
+
     def reset_settings(self) -> None:
         """Back to how the app first starts. History and memory are kept."""
         self.set_theme_mode(MODE_SYSTEM)
@@ -448,6 +481,7 @@ class MainWindow(
         self.set_decimal_places(None)
         self.set_angle_mode(DEGREES)
         self.set_always_on_top(False)
+        self.set_live_answer(True)
         self.set_auto_updates(True)
         self.set_auto_rates(True)
         self._sync_settings_window()

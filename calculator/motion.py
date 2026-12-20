@@ -110,6 +110,12 @@ class MotionMixin:
         total = height + gap
         start, target = (0, total) if show else (total, 0)
         base_height = self.height() - start  # The window without the panel.
+        # Closing a panel returns the window to the height it had before the
+        # panel opened, unless it has been resized since. (The layout shares
+        # out spare height with rounding, so subtracting can be a pixel off.)
+        sizes = self._heights_around_panels.pop(panel, None)
+        if not show and sizes is not None and sizes[1] == self.height():
+            base_height = sizes[0]
 
         def place(offset: int) -> None:
             # The gap opens first, then the panel: together exactly ``offset``.
@@ -122,9 +128,10 @@ class MotionMixin:
                 # height, until there is room for the whole gap.
                 panel.setVisible(False)
                 offset = opened = 0
-            else:
-                panel.setVisible(True)
+            # Sized before it is shown, so the layout never sees it full height.
             panel.setFixedHeight(offset - opened)
+            if not rows and opened >= gap:
+                panel.setVisible(True)
             if can_resize:
                 self.resize(self.width(), base_height + offset)
 
@@ -143,6 +150,8 @@ class MotionMixin:
                 self.centralWidget().layout().activate()
                 self.layout().activate()
                 self.resize(self.width(), base_height + target)
+                if show:
+                    self._heights_around_panels[panel] = (base_height, self.height())
 
         if show and rows:
             self._keys.setSpacing(0)

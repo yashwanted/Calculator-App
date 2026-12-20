@@ -48,6 +48,8 @@ from .theme import (
 )
 from .widgets import CalcButton, FitLabel, IconButton, SegmentedControl
 from .window_constants import (
+    PREVIEW_HEIGHT,
+    PREVIEW_TEXT_PIXELS,
     DEFAULT_WINDOW_SIZE,
     VALUE_TEXT_PIXELS,
     VIEW_SCIENTIFIC,
@@ -97,9 +99,16 @@ class LayoutMixin:
             max_pixels=VALUE_TEXT_PIXELS, min_pixels=13, weight=QFont.Weight.Light
         )
         self.value_label.setMinimumHeight(56)
+        # The answer so far, in grey, while a calculation is being typed.
+        self.preview_label = FitLabel(
+            max_pixels=PREVIEW_TEXT_PIXELS, min_pixels=11, weight=QFont.Weight.Normal
+        )
+        self.preview_label.setFixedHeight(PREVIEW_HEIGHT)
+        self.preview_label.setVisible(self.live_answer)
         pane.addSpacing(2)
         pane.addWidget(self.expression_label)
         pane.addWidget(self.value_label, DISPLAY_STRETCH)
+        pane.addWidget(self.preview_label)
         self.convert_panel = ConvertPanel()
         self.convert_panel.selection_changed.connect(self._conversion_changed)
         self.convert_panel.use_requested.connect(self.use_converted_value)

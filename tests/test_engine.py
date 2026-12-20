@@ -838,3 +838,45 @@ def test_paste_reports_overlong_text_as_a_limit():
     assert calc.limit_reached
     assert not calc.paste("abc")
     assert not calc.limit_reached
+
+
+# --- The answer shown while typing ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "keys, expected",
+    [
+        ("2 + 3 * 4", Decimal(14)),
+        ("( 2 + 3", Decimal(5)),
+        ("2 + 3 *", Decimal(5)),  # The unfinished "×" is left off.
+        ("2 + 9 sqrt", Decimal(5)),
+        ("200 + 10 %", Decimal(220)),
+    ],
+)
+def test_preview_while_typing(keys, expected):
+    assert press(Calculator(), keys).preview_value() == expected
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        "",  # Nothing typed.
+        "12",  # A lone number is already on the display.
+        "9 sqrt",  # Already worked out on the display.
+        "( 12",
+        "5 /",  # Nothing to work out yet: the answer would be the 5 shown.
+        "5 / 0",  # Never an error while typing.
+        "2 + 3 =",  # A result is already on the display.
+        "0 + 5",  # The same as the number shown.
+    ],
+)
+def test_no_preview(keys):
+    assert press(Calculator(), keys).preview_value() is None
+
+
+def test_preview_changes_nothing():
+    calculator = press(Calculator(), "2 + 3 * 4")
+    before = calculator.snapshot()
+    calculator.preview_value()
+    assert calculator.snapshot() == before
+    assert press(calculator, "=").display == "14"

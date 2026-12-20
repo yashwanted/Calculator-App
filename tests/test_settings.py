@@ -532,3 +532,61 @@ def test_compact_and_settings_draw_in_both_themes(window):
         window.set_compact(mode == "dark")
         assert not window.grab().isNull()
         assert not window._settings_window.grab().isNull()
+
+
+# --- The answer shown while typing ---------------------------------------------
+
+
+def preview(window):
+    return window.preview_label.text()
+
+
+def test_answer_shows_while_typing(window):
+    type_text(window, "2+3*4")
+    assert value(window) == "4"
+    assert preview(window) == "= 14"
+    type_text(window, "=")
+    assert value(window) == "14" and preview(window) == ""
+
+
+def test_no_answer_for_a_lone_number_or_an_error(window):
+    type_text(window, "12")
+    assert preview(window) == ""
+    type_text(window, "/0")
+    assert preview(window) == ""
+    type_text(window, "=")
+    assert preview(window) == ""
+
+
+def test_answer_uses_the_number_format_and_decimal_places(window):
+    window.set_number_format("dot-comma")
+    type_text(window, "1000+0.5")
+    assert preview(window) == "= 1.000,5"
+    window.set_decimal_places(2)
+    assert preview(window) == "= 1.000,50"
+
+
+def test_answer_hidden_in_convert(window):
+    type_text(window, "2+3")
+    window.set_view_mode(ui.VIEW_CONVERT, animate=False)
+    assert preview(window) == ""
+    window.set_view_mode(ui.VIEW_STANDARD, animate=False)
+    assert preview(window) == "= 5"
+
+
+def test_answer_setting_is_saved_and_reset(window, tmp_path):
+    window.show_settings()
+    checkbox = window._settings_window.live_answer
+    assert checkbox.isChecked()
+    checkbox.click()
+    assert not window.live_answer and not window.preview_label.isVisibleTo(window)
+    type_text(window, "2+3")
+    assert preview(window) == ""
+    window.settings.sync()
+    second = make_window(tmp_path)
+    assert second.live_answer is False  # Kept between launches.
+    assert not second.preview_label.isVisibleTo(second)
+    second.close()
+    window._settings_window.reset_button.click()
+    assert window.live_answer and checkbox.isChecked()
+    assert preview(window) == "= 5"

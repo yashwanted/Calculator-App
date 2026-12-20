@@ -843,6 +843,23 @@ class Calculator:
         except CalcError:
             return None
 
+    def preview_value(self) -> Optional[Decimal]:
+        """The answer "=" would give, to show while typing. None when there is
+        nothing to work out yet: a lone number, a result, an error, an answer
+        that can't be found (such as dividing by zero), or one that is just
+        the number already on the display."""
+        if self._error is not None or self._after_result:
+            return None
+        tokens = list(self._tokens)
+        if self._entry is not None:
+            tokens.append(_num(Decimal(self._entry)))
+        if all(token.kind in (NUM, LP, RP) for token in tokens):
+            return None
+        value = self.live_value()
+        if value is None or value == self.current_value:
+            return None
+        return value
+
     def take_completed(self) -> Optional[Calculation]:
         """Return the calculation finished by the last "=", at most once."""
         completed, self._completed = self._completed, None

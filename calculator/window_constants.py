@@ -5,6 +5,8 @@ from PySide6.QtCore import QSize
 DEFAULT_WINDOW_SIZE = QSize(380, 640)
 TRANSIENT_MESSAGE_MS = 1400
 VALUE_TEXT_PIXELS = 76
+PREVIEW_TEXT_PIXELS = 20  # The grey answer shown while typing.
+PREVIEW_HEIGHT = 24
 ERROR_TEXT_PIXELS = 32  # Errors should be readable, not shouted.
 
 # The keypads the window can show, in the order of the mode switch.
