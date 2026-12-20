@@ -770,9 +770,11 @@ def test_history_store_round_trip(tmp_path):
     store = HistoryStore(path)
     store.add("1 + 1 =", "2", "2")
     store.add("2 + 2 =", "4", "4")
+    store.close()  # As the app does when it quits.
     reloaded = HistoryStore(path)
     assert [entry.result for entry in reloaded.entries] == ["4", "2"]
     reloaded.clear()
+    reloaded.close()
     assert HistoryStore(path).entries == []
 
 

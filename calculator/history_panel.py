@@ -64,6 +64,10 @@ MIN_PANEL_WIDTH = 240
 MAX_PANEL_WIDTH = 520
 GRIP_WIDTH = 6
 # How long the "Undo" bar stays after clearing or deleting.
+LOCKED_OUT_NOTICE = (
+    "Another Calculator window is saving the history, so calculations made "
+    "here aren't kept."
+)
 UNDO_BAR_MS = 6000
 # Deletes and clears that Cmd+Z can still take back, newest last.
 MAX_UNDO_STEPS = 20
@@ -242,6 +246,12 @@ class HistoryPanel(QFrame):
         self.search.textChanged.connect(self._set_query)
         self.search.installEventFilter(self)
 
+        # Shown when another copy of Calculator is saving the history.
+        self.notice = QLabel(LOCKED_OUT_NOTICE)
+        self.notice.setObjectName("historyNotice")
+        self.notice.setFont(ui_font(11))
+        self.notice.setWordWrap(True)
+        self.notice.setVisible(store.locked_out)
         self._empty = QLabel("No calculations yet")
         self._empty.setObjectName("historyEmpty")
         self._empty.setFont(ui_font(13))
@@ -304,6 +314,10 @@ class HistoryPanel(QFrame):
         search_row.setContentsMargins(8, 0, 8, 0)
         search_row.addWidget(self.search)
         content.addLayout(search_row)
+        notice_row = QHBoxLayout()
+        notice_row.setContentsMargins(12, 0, 12, 0)
+        notice_row.addWidget(self.notice)
+        content.addLayout(notice_row)
         content.addWidget(self.list, 1)
         content.addWidget(self._empty, 1)
         button_row = QHBoxLayout()

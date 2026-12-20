@@ -767,3 +767,51 @@ def test_copy_during_an_error_says_there_is_nothing_to_copy(window):
     QTest.keyClicks(window, "1/0=")
     window.copy_result()
     assert window.expression_label.text() == "Nothing to copy"
+
+
+# --- Two copies of the app ------------------------------------------------------
+
+
+def test_a_second_store_on_the_same_file_never_writes(tmp_path):
+    path = tmp_path / "history.json"
+    first = HistoryStore(path)
+    first.add("1 + 1 =", "2", "2")
+    second = HistoryStore(path)
+    assert not first.locked_out and second.locked_out
+    assert [entry.result for entry in second.entries] == ["2"]  # It can read.
+    second.add("5 + 5 =", "10", "10")
+    second.clear()
+    first.add("2 + 2 =", "4", "4")
+    on_disk = HistoryStore.__new__(HistoryStore)
+    on_disk.path = path
+    assert [entry.result for entry in on_disk._load()] == ["4", "2"]
+    first.close()
+    second.close()
+
+
+def test_the_lock_is_freed_when_the_first_store_closes(tmp_path):
+    path = tmp_path / "history.json"
+    first = HistoryStore(path)
+    assert (tmp_path / history.LOCK_FILE_NAME).exists()
+    first.close()
+    first.add("1 + 1 =", "2", "2")  # Closed: no longer saves.
+    later = HistoryStore(path)
+    assert not later.locked_out and later.entries == []
+    later.add("3 + 3 =", "6", "6")
+    later.close()
+    assert [entry.result for entry in HistoryStore(path).entries] == ["6"]
+
+
+def test_a_second_window_says_its_history_isnt_kept(window, tmp_path):
+    assert window.history_panel.notice.isHidden()
+    second = ui.MainWindow(
+        QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat),
+        HistoryStore(tmp_path / "history.json"),
+    )
+    assert second.history.locked_out
+    notice = second.history_panel.notice
+    assert not notice.isHidden()  # Shown whenever the panel is.
+    assert "aren't kept" in notice.text()
+    second.close()
+    window.close()  # Quitting the first copy frees the history.
+    assert not HistoryStore(tmp_path / "history.json").locked_out

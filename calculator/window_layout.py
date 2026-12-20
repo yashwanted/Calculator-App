@@ -367,6 +367,7 @@ class LayoutMixin:
             }}
             #historyTitle {{ color: {theme.text}; background: transparent; }}
             #historyEmpty {{ color: {theme.muted}; background: transparent; }}
+            #historyNotice {{ color: {theme.error}; background: transparent; }}
             #convertCategory, #convertUnit, #convertSwap, #convertAction {{
                 color: {theme.text};
                 background: {theme.row_hover};
@@ -504,6 +505,7 @@ class LayoutMixin:
 
     def closeEvent(self, event: QEvent) -> None:
         self._save_settings()
+        self.history.close()  # Another copy of the app may save it now.
         super().closeEvent(event)
 
     # --- Zoomed and full screen ---------------------------------------------

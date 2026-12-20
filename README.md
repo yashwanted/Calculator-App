@@ -313,7 +313,10 @@ stored inside the app bundle.
 - **History:** `~/Library/Application Support/Calculator/history.json`. It keeps
   the latest 500 calculations, plus any you pin. Files from version 1.0 are
   read as they are, then saved in the new format, with the original kept beside
-  it as `history-v1-backup.json`.
+  it as `history-v1-backup.json`. While Calculator runs it holds a lock on
+  `history.lock` beside it. A second copy started at the same time (with
+  `open -n`, or from source) can read the history but doesn't save to it, so the
+  two never overwrite each other. Its History panel says so.
 - **Exchange rates:** `~/Library/Application Support/Calculator/rates.json`.
 - **Settings, memory and window layout:**
   `~/Library/Preferences/com.calculator-local.Calculator.plist`.

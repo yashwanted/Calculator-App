@@ -16,6 +16,7 @@ keeping a copy as ``history-v1-backup.json``.
 from __future__ import annotations
 
 import csv
+import fcntl
 import io
 import json
 import os
@@ -26,10 +27,12 @@ import time
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import IO, Iterable, Optional
 
 APP_FOLDER_NAME = "Calculator"
 FORMAT_VERSION = 2
+# Held by the copy of the app that saves the history; see HistoryStore.
+LOCK_FILE_NAME = "history.lock"
 # Unpinned entries kept. Pinned entries are never dropped to make room.
 MAX_ENTRIES = 500
 
@@ -86,8 +89,40 @@ class HistoryStore:
         self.path = Path(path) if path is not None else default_history_path()
         self._needs_backup = False
         self._keep_unreadable = False
+        # Held while this store may write the file. Another copy of the app
+        # that already holds it makes this one read-only (``locked_out``),
+        # so the two can't overwrite each other's history.
+        self._lock_file: Optional[IO[bytes]] = None
+        self.locked_out = not self._take_lock()
         self.entries: list[HistoryEntry] = self._load()
         self._trim()
+
+    def _take_lock(self) -> bool:
+        """Lock ``history.lock`` beside the history. True if this store may
+        save: it got the lock, or locking isn't possible here at all. The
+        system drops the lock if the app quits or crashes."""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            lock_file = open(self.path.with_name(LOCK_FILE_NAME), "a+b")
+        except OSError:
+            return True  # Can't lock (a read-only folder, say): save as before.
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_file.close()
+            return False
+        except OSError:
+            lock_file.close()
+            return True
+        self._lock_file = lock_file
+        return True
+
+    def close(self) -> None:
+        """Stop saving, and let another copy of the app save from now on."""
+        if self._lock_file is not None:
+            self._lock_file.close()  # Closing the file releases the lock.
+            self._lock_file = None
+            self.locked_out = True  # Never written to without the lock.
 
     # --- Changing the history -----------------------------------------------
 
@@ -193,6 +228,8 @@ class HistoryStore:
 
     def _save(self) -> None:
         """Write atomically, so that a crash can't leave a half-written file."""
+        if self.locked_out:
+            return  # Another copy of the app owns the file.
         temporary_path = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
