@@ -148,9 +148,10 @@ class UnitPicker(QFrame):
             row += step
 
     def _choose(self, item: Optional[QListWidgetItem]) -> None:
-        if item is not None:
+        unit = item.data(_UNIT_ROLE) if item is not None else None
+        if unit is not None:  # A heading isn't a choice; the list stays open.
             self.hide()
-            self.chosen.emit(item.data(_UNIT_ROLE))
+            self.chosen.emit(unit)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.search and event.type() == QEvent.Type.KeyPress:

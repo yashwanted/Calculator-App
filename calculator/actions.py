@@ -171,8 +171,10 @@ class ActionsMixin:
                 self.buttons["angle"].flash()
                 return
             if event.key() == Qt.Key.Key_H:
+                # The menu item's tick changes as a slide starts, so a second
+                # press during the slide reverses it rather than being lost.
                 self._set_history_open(
-                    not self.history_panel.isVisible(), animate=True
+                    not self.history_action.isChecked(), animate=True
                 )
                 return
             if event.key() == Qt.Key.Key_T:

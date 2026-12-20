@@ -346,6 +346,24 @@ def test_arrow_keys_pass_over_the_headings(converting):
     picker.hide()
 
 
+def test_clicking_a_heading_chooses_nothing(converting):
+    panel = converting.convert_panel
+    pick(panel, False, "ft")
+    panel.choose_unit(source=True)
+    picker = panel.picker
+    chosen = []
+    picker.chosen.connect(chosen.append)
+    heading = picker.list.item(0)
+    assert heading.text() == "Recent"
+    QTest.mouseClick(
+        picker.list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=picker.list.visualItemRect(heading).center(),
+    )
+    assert chosen == [] and picker.isVisible()
+    picker.hide()
+
+
 def test_recent_units_are_kept_between_launches(converting, tmp_path):
     pick(converting.convert_panel, False, "ft")
     converting.settings.sync()

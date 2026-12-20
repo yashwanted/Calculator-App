@@ -605,3 +605,16 @@ def test_result_appears_at_once_with_reduce_motion(window, monkeypatch):
     monkeypatch.setattr(widgets, "reduced_motion", lambda: True)
     type_text(window, "2+3=")
     assert not window.value_label.settling and value(window) == "5"
+
+
+def test_compact_mode_hides_the_answer_and_keeps_its_size(window):
+    type_text(window, "2+3")
+    window.set_compact(True)
+    QApplication.processEvents()
+    assert window.preview_label.isHidden()
+    assert window.height() == ui.COMPACT_SIZE.height()
+    window.set_live_answer(False)
+    window.set_live_answer(True)  # Turned on while compact: still hidden.
+    assert window.preview_label.isHidden()
+    window.set_compact(False)
+    assert not window.preview_label.isHidden() and preview(window) == "= 5"

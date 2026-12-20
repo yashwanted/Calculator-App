@@ -850,7 +850,6 @@ def test_paste_reports_overlong_text_as_a_limit():
     [
         ("2 + 3 * 4", Decimal(14)),
         ("( 2 + 3", Decimal(5)),
-        ("2 + 3 *", Decimal(5)),  # The unfinished "×" is left off.
         ("2 + 9 sqrt", Decimal(5)),
         ("200 + 10 %", Decimal(220)),
     ],
@@ -870,10 +869,35 @@ def test_preview_while_typing(keys, expected):
         "5 / 0",  # Never an error while typing.
         "2 + 3 =",  # A result is already on the display.
         "0 + 5",  # The same as the number shown.
+        "3 - 4 *",  # Unfinished: "=" would reuse the 4 and give −13.
+        "2 ^",
+        "2 + (",
     ],
 )
 def test_no_preview(keys):
     assert press(Calculator(), keys).preview_value() is None
+
+
+def test_preview_always_matches_equals():
+    """Whenever an answer is shown, "=" gives exactly that answer."""
+    import random
+
+    keys = list("0123456789.+-*/()%") + [
+        "C", "backspace", "negate", "sqrt", "square", "reciprocal", "fact",
+        "^", "root", "sin", "log", "pi", "MR", "M+", "=",
+    ]
+    rng = random.Random(12)
+    for _ in range(3000):
+        calculator = Calculator()
+        for _ in range(rng.randint(1, 12)):
+            calculator.press(rng.choice(keys))
+            preview = calculator.preview_value()
+            if preview is not None:
+                state = calculator.snapshot()
+                calculator.press("=")
+                assert calculator.error is None
+                assert calculator.current_value == preview, calculator.expression
+                calculator.restore(state)
 
 
 def test_preview_changes_nothing():

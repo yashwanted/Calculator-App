@@ -268,6 +268,8 @@ class LayoutMixin:
                 self.history_panel.isVisibleTo(self),
             )
             self.toolbar_widget.setVisible(False)
+            # No room for the answer line in the small window.
+            self.preview_label.setVisible(False)
             self.update_banner.setVisible(False)
             self.history_panel.setVisible(False)
             self._show_mode_panels()
@@ -277,6 +279,7 @@ class LayoutMixin:
         else:
             geometry, history_open = self._normal_state or (None, False)
             self.toolbar_widget.setVisible(True)
+            self.preview_label.setVisible(self.live_answer)
             self.history_panel.setVisible(history_open)
             self._show_mode_panels()
             self._normal_state = None

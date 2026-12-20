@@ -62,6 +62,7 @@ from .theme import (
 from .widgets import CalcButton
 
 from .window_constants import (
+    COMPACT_SIZE,
     RESULT_SETTLE_MS,
     VALUE_TEXT_PIXELS,
     ERROR_TEXT_PIXELS,
@@ -80,6 +81,7 @@ from .online import OnlineMixin
 
 # What other modules, the tests and the packaging scripts take from here.
 __all__ = [
+    "COMPACT_SIZE",
     "INVALID_INPUT_MESSAGE",
     "MODE_ANIMATION_MS",
     "PROJECT_URL",
@@ -482,7 +484,7 @@ class MainWindow(
     def set_live_answer(self, on: bool) -> None:
         self.live_answer = bool(on)
         self.settings.setValue("liveAnswer", self.live_answer)
-        self.preview_label.setVisible(self.live_answer)
+        self.preview_label.setVisible(self.live_answer and not self._compact)
         self._refresh()
         self._sync_settings_window()
 

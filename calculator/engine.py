@@ -855,6 +855,10 @@ class Calculator:
             tokens.append(_num(Decimal(self._entry)))
         if all(token.kind in (NUM, LP, RP) for token in tokens):
             return None
+        if tokens[-1].kind in (LP, OP, *_PREFIX_KINDS):
+            # Unfinished, as in "3 − 4 ×": "=" would reuse a number here
+            # (giving −13), so no answer is right to show yet.
+            return None
         value = self.live_value()
         if value is None or value == self.current_value:
             return None

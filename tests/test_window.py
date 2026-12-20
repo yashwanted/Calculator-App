@@ -331,3 +331,14 @@ def test_pasting_too_much_says_why(window):
     QGuiApplication.clipboard().setText("1+" * 300)
     window.paste_clipboard()
     assert shown_value(window) == ui.TOO_LONG_MESSAGE
+
+
+def test_a_second_h_during_the_slide_reverses_it(window):
+    window._set_history_open(True)
+    width = window.width()
+    QTest.keyClick(window, Qt.Key.Key_H)  # Starts closing...
+    QTest.qWait(30)
+    QTest.keyClick(window, Qt.Key.Key_H)  # ...and opens it again.
+    QTest.qWait(ui.MODE_ANIMATION_MS + 150)
+    assert window.history_panel.isVisible() and window.history_button.isChecked()
+    assert window.width() == width
