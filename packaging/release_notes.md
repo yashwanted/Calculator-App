@@ -1,6 +1,26 @@
 A polished desktop calculator for macOS: standard and scientific modes, unit and
 currency conversion, and a searchable history, with exact decimal arithmetic.
 
+## What's new in 1.2
+
+- **The answer as you type.** While you type `2 + 3 × 4`, the answer so far,
+  `= 14`, shows in grey under the display, before you press `=`. It never
+  shows an error, and Settings can turn it off.
+- **Smoother.** History slides open instead of the window jumping wider, and a
+  new result settles gently into place. With Reduce Motion on, both are instant.
+- **Convert remembers your units.** The unit lists start with the last five
+  units you picked in that category.
+- **The exchange rate, shown.** Currency shows the rate it used, such as
+  "1 USD = 0.92319 EUR · ECB, 18 Dec 2026". When the rates are more than a few
+  days old, as can happen offline, the line turns to the warning colour and
+  says how old they are.
+- **Fewer surprises from stray keys.** The letters for sin, cos, tan, π, e and
+  Deg/Rad only work in Scientific mode, where their buttons are shown.
+- **Spreadsheet-friendly export.** Conversions are exported with the number and
+  its unit in separate columns, so the results can be added up.
+- **History stays safe with two copies open.** Only the first copy saves the
+  history, and the other says so, so they can't overwrite each other.
+
 ## Fixed in 1.1.1
 
 A careful review of every part of the app turned up these, all now fixed:

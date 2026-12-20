@@ -30,6 +30,8 @@ Arithmetic uses exact decimals, so `0.1 + 0.2` is `0.3` and `sin(30°)` is exact
 - **Two-line display:** the full expression above a large value. Long numbers
   shrink to fit, and only very large or very small ones switch to scientific
   notation.
+- **The answer as you type:** while a calculation is being typed, what `=`
+  would give shows in grey under the display. Settings can turn it off.
 - **History:** a side panel that persists between launches, grouped by day.
   Search it, pin what matters, reuse a result or a whole calculation, and
   export it as a spreadsheet or text file.
@@ -251,8 +253,9 @@ it, and `Esc` returns to the keypad. Right-click an entry for more.
 
 - The value being converted is whatever the display holds, so the keypad, the
   keyboard and expressions such as `12 × 3` all work.
-- Pick a category, then the two units. The unit lists have a search box, and
-  each category remembers the units you last used.
+- Pick a category, then the two units. The unit lists have a search box, start
+  with the last five units you picked in that category, and each category
+  remembers the pair you last used.
 - Every unit is defined exactly: an inch is 0.0254 m, a pound 0.45359237 kg.
   Results are shown to 10 significant digits, or to the **Decimal places**
   setting if you choose one. Money uses its own decimal places, such as 2 for
@@ -270,9 +273,10 @@ fetched through the free [Frankfurter](https://frankfurter.dev) service. The ban
 publishes them once each working day, so they suit everyday sums but aren't live
 market prices.
 
-The date and source of the rates are always shown under the result, with a
-**Refresh** button. Rates are saved, so conversion keeps working offline, and
-rates more than a few days old are flagged. If no rates have ever been
+Under the result is the rate in use, such as `1 USD = 0.92319 EUR · ECB, 18 Dec
+2026`, with a **Refresh** button; hover over it for the full source. Rates are
+saved, so conversion keeps working offline. Rates more than five days old are
+shown in the warning colour with their age. If no rates have ever been
 downloaded, the app says so rather than showing a number.
 
 ### History
@@ -287,6 +291,8 @@ downloaded, the app says so rather than showing a number.
   with `Cmd+Z`, which takes back several deletes in turn.
   It asks first if three or more entries are pinned.
 - Drag the panel's left edge to make it wider.
+- **Export** writes a spreadsheet (`.csv`) or text file. In the spreadsheet,
+  results are plain numbers, and a conversion's unit has a column of its own.
 
 ### Compact mode and Always on Top
 
