@@ -332,22 +332,36 @@ def time_label(entry: HistoryEntry) -> str:
 
 
 def to_csv(entries: Iterable[HistoryEntry]) -> str:
-    """The history as CSV text, newest first, for a spreadsheet."""
+    """The history as CSV text, newest first, for a spreadsheet. Results are
+    plain numbers, with a conversion's unit in a column of its own, so the
+    spreadsheet can add them up."""
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(["Date", "Time", "Calculation", "Result", "Pinned"])
+    writer.writerow(["Date", "Time", "Calculation", "Result", "Unit", "Pinned"])
     for entry in entries:
         when = entry.when
+        result, unit = _result_and_unit(entry)
         writer.writerow(
             [
                 f"{when:%Y-%m-%d}" if when else "",
                 f"{when:%H:%M:%S}" if when else "",
                 _spreadsheet_text(entry.calculation),
-                _spreadsheet_text(entry.result.replace(",", "")),
+                _spreadsheet_text(result),
+                _spreadsheet_text(unit),
                 "yes" if entry.pinned else "",
             ]
         )
     return output.getvalue()
+
+
+def _result_and_unit(entry: HistoryEntry) -> tuple[str, str]:
+    """The result as a plain number, and its unit for a conversion: "−40 °F"
+    becomes ("-40", "°F"). Digit grouping is left out."""
+    result = entry.result
+    unit = ""
+    if entry.kind == KIND_CONVERSION:
+        result, _, unit = result.partition(" ")
+    return result.replace(",", "").replace("−", "-"), unit
 
 
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")

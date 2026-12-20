@@ -1,6 +1,8 @@
 """Tests for history storage and the history panel: search, pins, day groups,
 the right-click menu, undo, keyboard navigation, export and resizing."""
 
+import csv
+import io
 import json
 import os
 import sys
@@ -164,9 +166,9 @@ def test_export_formats():
         HistoryEntry('2 "quoted", + 3 =', "5", "5"),
     ]
     assert history.to_csv(entries).splitlines() == [
-        "Date,Time,Calculation,Result,Pinned",
-        '2026-11-14,12:00:00,"1,250 × 1.08",1350,yes',
-        ',,"2 ""quoted"", + 3",5,',
+        "Date,Time,Calculation,Result,Unit,Pinned",
+        '2026-11-14,12:00:00,"1,250 × 1.08",1350,,yes',
+        ',,"2 ""quoted"", + 3",5,,',
     ]
     assert history.to_text(entries) == (
         '2026-11-14 12:00  1,250 × 1.08 = 1,350\n2 "quoted", + 3 = 5\n'
@@ -525,8 +527,8 @@ def test_export_writes_csv_or_text_by_extension(filled, tmp_path):
     assert filled.write_history_export(str(csv_path))
     assert csv_path.read_bytes().startswith(b"\xef\xbb\xbf")  # Excel reads UTF-8.
     lines = csv_path.read_text(encoding="utf-8-sig").splitlines()
-    assert lines[0] == "Date,Time,Calculation,Result,Pinned"
-    assert lines[1] == "2026-11-14,12:00:00,sin(30),0.5,"
+    assert lines[0] == "Date,Time,Calculation,Result,Unit,Pinned"
+    assert lines[1] == "2026-11-14,12:00:00,sin(30),0.5,,"
     assert len(lines) == 6
     text_path = tmp_path / "out.TXT"
     assert filled.write_history_export(str(text_path))
@@ -708,9 +710,22 @@ def test_csv_cells_are_never_run_as_formulas():
         HistoryEntry("9 − 20 =", "-11", "-11"),
     ]
     rows = history.to_csv(entries).splitlines()[1:]
-    assert rows[0].endswith(",−40 °C,'-40 °F,")
-    assert rows[1].endswith(",'=HYPERLINK(1),'@x,")
-    assert rows[2].endswith(",9 − 20,-11,")  # A negative number stays a number.
+    assert rows[0].endswith(",−40 °C,-40,°F,")  # A plain number, and its unit.
+    assert rows[1].endswith(",'=HYPERLINK(1),'@x,,")
+    assert rows[2].endswith(",9 − 20,-11,,")  # A negative number stays a number.
+
+
+def test_csv_puts_a_conversions_unit_in_its_own_column():
+    entries = [
+        HistoryEntry("5 mi =", "8.04672 km", "8.04672", kind=history.KIND_CONVERSION),
+        HistoryEntry("2 cups =", "1,000.5 fl oz", "1000.5", kind=history.KIND_CONVERSION),
+        HistoryEntry("1,000 + 24 =", "1,024", "1024"),
+    ]
+    rows = list(csv.reader(io.StringIO(history.to_csv(entries))))
+    assert rows[0][3:5] == ["Result", "Unit"]
+    assert rows[1][3:5] == ["8.04672", "km"]
+    assert rows[2][3:5] == ["1000.5", "fl oz"]
+    assert rows[3][3:5] == ["1024", ""]
 
 
 def test_headings_follow_the_date_after_midnight(filled):
