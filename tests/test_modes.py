@@ -223,23 +223,51 @@ def test_angle_unit_button_and_key(scientific):
     assert scientific.buttons["angle"].label == "Deg"
 
 
-def test_keyboard_shortcuts_for_scientific_functions(window):
-    # They work in Standard mode too, where the buttons aren't shown.
+def test_power_and_factorial_keys_work_in_every_mode(window):
+    # Typed symbols, so they work in Standard mode too.
     type_text(window, "2^10=")
     assert window.value_label.text() == "1,024"
     type_text(window, "5!")
     assert window.value_label.text() == "120"
-    QTest.keyClick(window, Qt.Key.Key_Escape)
-    QTest.keyClick(window, Qt.Key.Key_Escape)
+
+
+def test_scientific_letter_keys(scientific):
+    type_text(scientific, "30")
+    QTest.keyClick(scientific, Qt.Key.Key_S)
+    assert scientific.value_label.text() == "0.5"
+    QTest.keyClick(scientific, Qt.Key.Key_S, SHIFT)
+    assert scientific.value_label.text() == "30"
+    QTest.keyClick(scientific, Qt.Key.Key_P)
+    assert scientific.value_label.text() == "3.141592653589793"
+    QTest.keyClick(scientific, Qt.Key.Key_E)
+    assert scientific.value_label.text() == "2.718281828459045"
+    QTest.keyClick(scientific, Qt.Key.Key_D)
+    assert scientific.engine.angle_mode == RADIANS
+
+
+@pytest.mark.parametrize("mode", [ui.VIEW_STANDARD, ui.VIEW_CONVERT])
+@pytest.mark.parametrize(
+    "key, shift",
+    [
+        (Qt.Key.Key_S, False), (Qt.Key.Key_O, False), (Qt.Key.Key_G, False),
+        (Qt.Key.Key_P, False), (Qt.Key.Key_E, False), (Qt.Key.Key_S, True),
+        (Qt.Key.Key_O, True), (Qt.Key.Key_G, True), (Qt.Key.Key_D, False),
+    ],
+)
+def test_scientific_letters_do_nothing_in_other_modes(window, mode, key, shift):
+    window.set_view_mode(mode, animate=False)
     type_text(window, "30")
-    QTest.keyClick(window, Qt.Key.Key_S)
-    assert window.value_label.text() == "0.5"
-    QTest.keyClick(window, Qt.Key.Key_S, SHIFT)
+    before = window.engine.snapshot(), window.engine.angle_mode
+    QTest.keyClick(window, key, SHIFT if shift else Qt.KeyboardModifier.NoModifier)
+    assert (window.engine.snapshot(), window.engine.angle_mode) == before
     assert window.value_label.text() == "30"
-    QTest.keyClick(window, Qt.Key.Key_P)
-    assert window.value_label.text() == "3.141592653589793"
-    QTest.keyClick(window, Qt.Key.Key_E)
-    assert window.value_label.text() == "2.718281828459045"
+
+
+def test_scientific_letters_do_nothing_in_compact_mode(scientific):
+    scientific.set_compact(True)
+    type_text(scientific, "30")
+    QTest.keyClick(scientific, Qt.Key.Key_S)
+    assert scientific.value_label.text() == "30"
 
 
 def test_domain_errors_show_a_friendly_message(scientific):

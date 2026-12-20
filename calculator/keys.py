@@ -135,6 +135,10 @@ SHIFT_LETTER_KEYS = {
     Qt.Key.Key_G: "atan",
 }
 
+# Letters for keys found only on the scientific rows. In other modes they do
+# nothing, so a stray key can't change the calculation out of sight.
+SCIENTIFIC_LETTERS = {Qt.Key.Key_S, Qt.Key.Key_O, Qt.Key.Key_G, Qt.Key.Key_P, Qt.Key.Key_E}
+
 SPECIAL_KEYS = {
     Qt.Key.Key_Return: "=",
     Qt.Key.Key_Enter: "=",
@@ -144,8 +148,9 @@ SPECIAL_KEYS = {
 }
 
 
-def engine_key_for_event(event: QKeyEvent) -> Optional[str]:
-    """Translate a key event to an engine key, or None if it isn't one."""
+def engine_key_for_event(event: QKeyEvent, scientific: bool = True) -> Optional[str]:
+    """Translate a key event to an engine key, or None if it isn't one.
+    Without ``scientific``, the letters for the scientific rows are ignored."""
     modifiers = event.modifiers()
     # On macOS, Qt's ControlModifier is Cmd. Those belong to the menu bar.
     command_like = (
@@ -158,6 +163,8 @@ def engine_key_for_event(event: QKeyEvent) -> Optional[str]:
     key = Qt.Key(event.key())
     if key in SPECIAL_KEYS:
         return SPECIAL_KEYS[key]
+    if not scientific and key in SCIENTIFIC_LETTERS:
+        return None
     if modifiers & Qt.KeyboardModifier.ShiftModifier and key in SHIFT_LETTER_KEYS:
         return SHIFT_LETTER_KEYS[key]
     if event.text() in TEXT_KEYS:
@@ -183,10 +190,10 @@ KEYBOARD_SHORTCUTS = (
     ("Memory add, subtract", "M, Shift+M"),
     ("Memory recall, clear", "K, L"),
     ("Power, factorial", "^, !"),
-    ("Sine, cosine, tangent", "S, O, G"),
-    ("Inverse sine, cosine, tangent", "Shift+S, Shift+O, Shift+G"),
-    ("Pi, Euler's number", "P, E"),
-    ("Degrees or radians", "D"),
+    ("Scientific: sin, cos, tan", "S, O, G"),
+    ("Scientific: inverse sin, cos, tan", "Shift+S, Shift+O, Shift+G"),
+    ("Scientific: pi, Euler's number", "P, E"),
+    ("Scientific: degrees or radians", "D"),
     ("Standard, Scientific, Convert mode", "Cmd+1, Cmd+2, Cmd+3"),
     ("Convert: category", "Cmd+Shift+K"),
     ("Convert: from unit, to unit", "Cmd+[, Cmd+]"),

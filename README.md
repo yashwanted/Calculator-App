@@ -183,10 +183,10 @@ codesign --force --deep --sign - /Applications/Calculator.app
 | Memory add, subtract               | `M`, `Shift+M`                  |
 | Memory recall, clear               | `K`, `L`                        |
 | Power, factorial                   | `^`, `!`                        |
-| Sine, cosine, tangent              | `S`, `O`, `G`                   |
-| Inverse sine, cosine, tangent      | `Shift+S`, `Shift+O`, `Shift+G` |
-| Pi, Euler's number                 | `P`, `E`                        |
-| Degrees or radians                 | `D`                             |
+| Scientific: sin, cos, tan          | `S`, `O`, `G`                   |
+| Scientific: inverse sin, cos, tan  | `Shift+S`, `Shift+O`, `Shift+G` |
+| Scientific: pi, Euler's number     | `P`, `E`                        |
+| Scientific: degrees or radians     | `D`                             |
 | Standard, Scientific, Convert mode | `Cmd+1`, `Cmd+2`, `Cmd+3`       |
 | Convert: category                  | `Cmd+Shift+K`                   |
 | Convert: from unit, to unit        | `Cmd+[`, `Cmd+]`                |
@@ -206,7 +206,8 @@ codesign --force --deep --sign - /Applications/Calculator.app
 | Minimize window                    | `Cmd+M`                         |
 | Close window                       | `Cmd+W`                         |
 
-The same list is in the app under **Help > Keyboard Shortcuts**. The Help menu
+The letters marked Scientific only work in Scientific mode, where their
+buttons are shown. The same list is in the app under **Help > Keyboard Shortcuts**. The Help menu
 also links to this page and has **Check for Updates…**, and **Calculator > About
 Calculator** shows which version you have.
 

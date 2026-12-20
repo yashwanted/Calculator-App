@@ -31,6 +31,7 @@ from .keys import (
     engine_key_for_event,
 )
 from .window_constants import (
+    VIEW_SCIENTIFIC,
     RESULT_SETTLE_MS,
     TRANSIENT_MESSAGE_MS,
     VIEW_CONVERT,
@@ -156,7 +157,8 @@ class ActionsMixin:
             QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, message))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        key = engine_key_for_event(event)
+        scientific = self._view_mode == VIEW_SCIENTIFIC and not self._compact
+        key = engine_key_for_event(event, scientific)
         if key is not None:
             self.press(key)
             if key in self.buttons:
@@ -164,7 +166,7 @@ class ActionsMixin:
             return
         modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
         if modifiers == Qt.KeyboardModifier.NoModifier:
-            if event.key() == Qt.Key.Key_D:
+            if event.key() == Qt.Key.Key_D and scientific:
                 self.toggle_angle_mode()
                 self.buttons["angle"].flash()
                 return
