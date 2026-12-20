@@ -14,7 +14,7 @@ from PySide6.QtGui import QAccessible  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from calculator import ui  # noqa: E402
+from calculator import motion, ui  # noqa: E402
 from calculator.engine import DEGREES, RADIANS  # noqa: E402
 from calculator.history import HistoryStore  # noqa: E402
 from calculator.keys import SCIENTIFIC_ROWS  # noqa: E402
@@ -284,7 +284,7 @@ def test_mode_switch_is_named(window):
 
 
 def test_reduce_motion_switches_instantly(window, monkeypatch):
-    monkeypatch.setattr(ui, "reduced_motion", lambda: True)
+    monkeypatch.setattr(motion, "reduced_motion", lambda: True)
     height = window.height()
     window.set_view_mode(ui.VIEW_SCIENTIFIC)
     QApplication.processEvents()

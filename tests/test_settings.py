@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from calculator import numfmt, ui  # noqa: E402
+from calculator import actions, numfmt, ui  # noqa: E402
 from calculator.engine import DEGREES, RADIANS, Calculator, format_number  # noqa: E402
 from calculator.history import HistoryStore  # noqa: E402
 
@@ -194,7 +194,7 @@ def test_keys_that_change_nothing_add_no_undo_step(window):
 
 
 def test_undo_stack_is_bounded(window, monkeypatch):
-    monkeypatch.setattr(ui, "MAX_UNDO", 5)
+    monkeypatch.setattr(actions, "MAX_UNDO", 5)
     type_text(window, "123456789")
     assert len(window._undo_stack) == 5
     for _ in range(10):

@@ -349,7 +349,13 @@ calculator/updates.py         Reading the latest release from GitHub
 calculator/net.py             The one function that uses the internet
 calculator/numfmt.py          Number formats: digit grouping and decimal separator
 calculator/history.py         History storage, search and export
-calculator/ui.py              Main window, menus and app start-up
+calculator/ui.py              Main window: display, converting, history, settings, start-up
+calculator/window_layout.py   The window's layout, compact mode, zoom, themes, saving state
+calculator/motion.py          Switching modes and sliding panels in and out
+calculator/menus.py           The menu bar, About and Keyboard Shortcuts windows
+calculator/actions.py         Key presses, undo and redo, copy and paste
+calculator/online.py          Currency rates and the update check, off the main thread
+calculator/window_constants.py  Sizes, timings and mode names shared by the window
 calculator/widgets.py         Custom-drawn buttons, mode switch and display
 calculator/history_panel.py   The history side panel
 calculator/convert_panel.py   The Convert view and its unit picker
